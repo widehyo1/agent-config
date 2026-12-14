@@ -1,0 +1,546 @@
+#!/usr/bin/env python3
+"""에이전트 지적 장부(~/agent-feedback.sqlite3). 지적 1건은 발생(feedback), 같은 실수는 패턴(patterns)으로 묶는다.
+
+발생은 사건 수습(fix)으로, 패턴은 재발 방지책(resolve)으로 따로 닫는다.
+방지책을 넣은 패턴이 다시 발생하면 자동으로 다시 열리고, 다음 방지책은 더 높은 층이어야 한다.
+방지 층(낮음→높음): memory < rule < script < hook
+기계로 검사할 수 있는 실수는 처음부터 script·hook(코드 가드)으로 막는다. memory·rule은 글이라
+다음 세션이 읽고 따라야만 듣는다. 그래서 memory·rule로 닫을 때는 --why-not-code로 이유를 적는다.
+
+사용:
+  record-feedback add --agent claude --session <세션 ID> --kind user_correction \
+      --category verification --key proxy-check [--title '새 패턴일 때 한 줄 이름'] \
+      --happened '무엇을 했나' [--expected ..] [--quote '사용자 원문'] [--rule '어긴 규칙 위치'] \
+      [--remedy '세션 안 조치'] (--calls toolu_a,toolu_b | --no-calls '<이유>') [--cwd 경로]
+  record-feedback patterns [--status open] [--category C] [--min-count 2] [--all]
+  record-feedback show <패턴 id>          # 방지 시도와 발생 목록
+  record-feedback resolve <패턴 id> --layer script|hook --ref '<방지책 위치>'
+  record-feedback resolve <패턴 id> --layer memory|rule --ref '<위치>' --why-not-code '<코드로 못 막는 이유>'
+  record-feedback resolve <패턴 id> --wontfix '<이유>'
+  record-feedback verify <패턴 id>        # 방지책이 버틴 것으로 확정(자동: 방지 뒤 20세션 무재발)
+  record-feedback assign <발생 id> --key K [--title T] [--category C]   # 발생을 다른 패턴으로 옮김
+  record-feedback list [--status open] [--agent claude] [--limit 20]    # 발생 목록
+  record-feedback fix <발생 id> --ref '수습한 곳' [--status fixed|wontfix]
+  record-feedback calls <발생 id>         # 연결된 exec 기록
+  record-feedback brief [--cwd 경로]      # 세션 시작 때 주입되는 요약
+  record-feedback hook session-start      # SessionStart hook용(항상 종료 코드 0)
+"""
+import argparse
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+DB = Path(os.environ.get("AGENT_FEEDBACK_DB", Path.home() / "agent-feedback.sqlite3"))
+SESSION_DB = {"claude": Path.home() / "claude-session-info.sqlite3",
+              "codex": Path.home() / "codex-session-info.sqlite3"}
+KINDS = ("user_correction", "self_observed")
+STATUSES = ("open", "fixed", "wontfix")
+P_STATUSES = ("open", "fixed_unverified", "verified", "wontfix")
+LAYERS = ("memory", "rule", "script", "hook")
+VERIFY_SESSIONS = 20   # 방지 뒤 이만큼의 세션 동안 재발이 없으면 verified
+MAX_RECURRED = 3       # 재발한 방지 시도가 이만큼이면 사용자 결정 없이는 더 시도하지 않는다
+BRIEF_LIMIT = 1800
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS feedback (
+    feedback_id INTEGER PRIMARY KEY,
+    recorded_at TEXT NOT NULL,
+    agent TEXT NOT NULL CHECK (agent IN ('claude', 'codex')),
+    session_id TEXT NOT NULL,
+    call_ids TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(call_ids) AND json_type(call_ids) = 'array'),
+    cwd TEXT,
+    branch TEXT,
+    kind TEXT NOT NULL CHECK (kind IN ('user_correction', 'self_observed')),
+    category TEXT NOT NULL,
+    rule_ref TEXT,
+    user_quote TEXT,
+    what_happened TEXT NOT NULL,
+    expected TEXT,
+    remedy TEXT,
+    fix_status TEXT NOT NULL DEFAULT 'open' CHECK (fix_status IN ('open', 'fixed', 'wontfix')),
+    fix_ref TEXT,
+    fixed_at TEXT
+) STRICT;
+CREATE INDEX IF NOT EXISTS feedback_session_idx ON feedback (session_id);
+CREATE INDEX IF NOT EXISTS feedback_status_idx ON feedback (fix_status, category);
+CREATE TABLE IF NOT EXISTS patterns (
+    pattern_id INTEGER PRIMARY KEY,
+    category TEXT NOT NULL,
+    key TEXT NOT NULL,
+    title TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open'
+        CHECK (status IN ('open', 'fixed_unverified', 'verified', 'wontfix')),
+    fix_layer TEXT CHECK (fix_layer IS NULL OR fix_layer IN ('memory', 'rule', 'script', 'hook')),
+    fix_ref TEXT,
+    fixed_at TEXT,
+    verified_at TEXT,
+    reopen_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    UNIQUE (category, key)
+) STRICT;
+CREATE TABLE IF NOT EXISTS attempts (
+    attempt_id INTEGER PRIMARY KEY,
+    pattern_id INTEGER NOT NULL REFERENCES patterns(pattern_id),
+    at TEXT NOT NULL,
+    layer TEXT NOT NULL CHECK (layer IN ('memory', 'rule', 'script', 'hook')),
+    ref TEXT NOT NULL,
+    outcome TEXT NOT NULL DEFAULT 'pending'
+        CHECK (outcome IN ('pending', 'held', 'recurred', 'superseded')),
+    closed_at TEXT,
+    note TEXT
+) STRICT;
+"""
+
+
+def connect():
+    conn = sqlite3.connect(DB, timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.executescript(SCHEMA)
+    if "pattern_id" not in {r["name"] for r in conn.execute("PRAGMA table_info(feedback)")}:
+        conn.execute("ALTER TABLE feedback ADD COLUMN pattern_id INTEGER REFERENCES patterns(pattern_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS feedback_pattern_idx ON feedback (pattern_id)")
+    return conn
+
+
+def now():
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def slug(text):
+    s = re.sub(r"[^a-z0-9]+", "-", text.strip().lower()).strip("-")
+    if not s:
+        sys.exit("--key는 영문 소문자·숫자·하이픈으로 된 짧은 이름이어야 한다(예: proxy-check)")
+    return s
+
+
+def git_branch(cwd):
+    try:
+        return subprocess.run(["git", "-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"],
+                              capture_output=True, text=True, timeout=5).stdout.strip() or None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def sessions_since(iso_local):
+    """방지 시각 뒤에 시작한 최상위 세션 수(Claude+Codex)."""
+    cut = datetime.fromisoformat(iso_local).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    total = 0
+    for path in SESSION_DB.values():
+        if not path.exists():
+            continue
+        try:
+            meta = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+            total += meta.execute("SELECT count(*) FROM sessions WHERE is_subsession = 0 AND timestamp > ?",
+                                  (cut,)).fetchone()[0]
+            meta.close()
+        except sqlite3.Error:
+            pass
+    return total
+
+
+def sweep(conn):
+    """방지 뒤 VERIFY_SESSIONS 세션 동안 재발이 없던 패턴을 verified로 올린다."""
+    for p in conn.execute("SELECT pattern_id, fixed_at FROM patterns WHERE status = 'fixed_unverified'").fetchall():
+        if p["fixed_at"] and sessions_since(p["fixed_at"]) >= VERIFY_SESSIONS:
+            close_verified(conn, p["pattern_id"], f"자동: 방지 뒤 {VERIFY_SESSIONS}세션 무재발")
+
+
+def close_verified(conn, pattern_id, note):
+    conn.execute("UPDATE patterns SET status = 'verified', verified_at = ? WHERE pattern_id = ?",
+                 (now(), pattern_id))
+    conn.execute("UPDATE attempts SET outcome = 'held', closed_at = ?, note = ? "
+                 "WHERE pattern_id = ? AND outcome = 'pending'", (now(), note, pattern_id))
+
+
+def pattern_counts(conn, where="", params=()):
+    return conn.execute(
+        "SELECT p.*, count(f.feedback_id) AS n, max(f.recorded_at) AS last_seen "
+        "FROM patterns p LEFT JOIN feedback f USING (pattern_id) "
+        + where + " GROUP BY p.pattern_id ORDER BY n DESC, last_seen DESC", params).fetchall()
+
+
+def get_pattern(conn, pattern_id):
+    p = conn.execute("SELECT * FROM patterns WHERE pattern_id = ?", (pattern_id,)).fetchone()
+    if p is None:
+        sys.exit("없는 패턴 id")
+    return p
+
+
+def find_or_create_pattern(conn, category, key, title):
+    p = conn.execute("SELECT * FROM patterns WHERE category = ? AND key = ?", (category, key)).fetchone()
+    if p is not None:
+        return p, False
+    if not title:
+        known = [r["key"] + " — " + r["title"] for r in
+                 conn.execute("SELECT key, title FROM patterns WHERE category = ? ORDER BY key", (category,))]
+        sys.exit(f"'{category}/{key}'는 새 패턴이다. 기존 키를 쓰거나 --title로 한 줄 이름을 준다.\n"
+                 f"{category}의 기존 키:\n  " + ("\n  ".join(known) if known else "(없음)"))
+    cur = conn.execute("INSERT INTO patterns (category, key, title, created_at) VALUES (?,?,?,?)",
+                       (category, key, title, now()))
+    return get_pattern(conn, cur.lastrowid), True
+
+
+def reopen(conn, p):
+    """방지책이 있던 패턴이 재발했다. 다시 열고 걸려 있던 시도를 재발로 닫는다."""
+    conn.execute("UPDATE patterns SET status = 'open', reopen_count = reopen_count + 1 WHERE pattern_id = ?",
+                 (p["pattern_id"],))
+    conn.execute("UPDATE attempts SET outcome = 'recurred', closed_at = ? "
+                 "WHERE pattern_id = ? AND outcome IN ('pending', 'held')", (now(), p["pattern_id"]))
+
+
+def add(args):
+    calls = [c.strip() for c in (args.calls or "").split(",") if c.strip()]
+    if not calls and not args.no_calls:
+        sys.exit("--calls <도구 호출 ID>가 필요하다. 연결할 호출이 정말 없으면 --no-calls '<이유>'를 준다.\n"
+                 "호출 ID는 세션 메타DB의 exec_events.call_id, xr의 execs.tool_use_id와 같다.")
+    cwd = args.cwd or os.getcwd()
+    key = slug(args.key)
+    with connect() as conn:
+        p, created = find_or_create_pattern(conn, args.category, key, args.title)
+        reopened = p["status"] in ("fixed_unverified", "verified")
+        if reopened:
+            reopen(conn, p)
+        remedy = args.remedy
+        if args.no_calls:
+            remedy = ((remedy + " / ") if remedy else "") + f"호출 연결 없음: {args.no_calls}"
+        cur = conn.execute(
+            """INSERT INTO feedback (recorded_at, agent, session_id, call_ids, cwd, branch, kind,
+                   category, rule_ref, user_quote, what_happened, expected, remedy, pattern_id)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (now(), args.agent, args.session, json.dumps(calls), cwd, git_branch(cwd), args.kind,
+             args.category, args.rule, args.quote, args.happened, args.expected, remedy, p["pattern_id"]))
+        n = conn.execute("SELECT count(*) FROM feedback WHERE pattern_id = ?", (p["pattern_id"],)).fetchone()[0]
+        print(f"기록: {cur.lastrowid} · 패턴 #{p['pattern_id']} {args.category}/{key} · {n}회째"
+              + (" (새 패턴)" if created else ""))
+        if reopened:
+            print(f"다시 열림: 방지책({p['fix_layer']}: {p['fix_ref']})이 있었는데 재발했다. "
+                  f"다음 방지책은 {next_layer_hint(conn, p['pattern_id'])}")
+        elif n >= 2 and p["status"] == "open":
+            print(f"재발 패턴이다. 방지책을 넣고 `record-feedback resolve {p['pattern_id']} --layer .. --ref ..`로 닫는다.")
+
+
+def recurred_attempts(conn, pattern_id):
+    return conn.execute("SELECT layer FROM attempts WHERE pattern_id = ? AND outcome = 'recurred'",
+                        (pattern_id,)).fetchall()
+
+
+def next_layer_hint(conn, pattern_id):
+    rec = recurred_attempts(conn, pattern_id)
+    if len(rec) >= MAX_RECURRED:
+        return f"사용자 결정이 필요하다(재발한 시도 {len(rec)}회)."
+    top = max(LAYERS.index(r["layer"]) for r in rec) if rec else -1
+    if top >= len(LAYERS) - 1:
+        return "hook을 고쳐야 한다(이미 최상위 층)."
+    return f"{LAYERS[top + 1]} 이상이어야 한다."
+
+
+def resolve(args):
+    with connect() as conn:
+        p = get_pattern(conn, args.id)
+        if args.wontfix:
+            conn.execute("UPDATE patterns SET status = 'wontfix', fix_ref = ?, fixed_at = ? WHERE pattern_id = ?",
+                         (args.wontfix, now(), args.id))
+            conn.execute("UPDATE attempts SET outcome = 'superseded', closed_at = ? "
+                         "WHERE pattern_id = ? AND outcome = 'pending'", (now(), args.id))
+            print(f"패턴 #{args.id}: wontfix")
+            return
+        if not args.layer or not args.ref:
+            sys.exit("--layer와 --ref가 필요하다(또는 --wontfix '<이유>')")
+        if args.layer in ("memory", "rule") and not args.why_not_code:
+            sys.exit("memory·rule은 글이라 따라야만 듣는다. 검사·래퍼·hook으로 막을 수 있으면 --layer script|hook으로 하고, "
+                     "코드로 막을 수 없으면 --why-not-code '<이유>'를 준다.")
+        rec = recurred_attempts(conn, args.id)
+        if not args.user_decision:
+            if len(rec) >= MAX_RECURRED:
+                sys.exit(f"재발한 방지 시도가 {len(rec)}회다. 사용자에게 묻고 --user-decision '<사용자 원문>'을 주거나 "
+                         f"--wontfix로 닫는다.")
+            top = max((LAYERS.index(r["layer"]) for r in rec), default=-1)
+            if rec and LAYERS.index(args.layer) <= top < len(LAYERS) - 1:
+                sys.exit(f"{LAYERS[top]} 층 방지책이 이미 재발했다. {LAYERS[top + 1]} 이상으로 올린다 "
+                         f"(같은 층을 유지할 이유가 있으면 --user-decision '<사용자 원문>').")
+        conn.execute("UPDATE attempts SET outcome = 'superseded', closed_at = ? "
+                     "WHERE pattern_id = ? AND outcome = 'pending'", (now(), args.id))
+        conn.execute("INSERT INTO attempts (pattern_id, at, layer, ref, note) VALUES (?,?,?,?,?)",
+                     (args.id, now(), args.layer, args.ref,
+                      " / ".join(x for x in (args.why_not_code and f"코드 불가: {args.why_not_code}",
+                                             args.user_decision and f"사용자 결정: {args.user_decision}") if x) or None))
+        conn.execute("UPDATE patterns SET status = 'fixed_unverified', fix_layer = ?, fix_ref = ?, fixed_at = ?, "
+                     "verified_at = NULL WHERE pattern_id = ?", (args.layer, args.ref, now(), args.id))
+        print(f"패턴 #{args.id} {p['category']}/{p['key']}: fixed_unverified ({args.layer}: {args.ref}). "
+              f"{VERIFY_SESSIONS}세션 무재발이면 verified, 재발하면 다시 열린다.")
+
+
+def verify(args):
+    with connect() as conn:
+        p = get_pattern(conn, args.id)
+        if p["status"] != "fixed_unverified":
+            sys.exit(f"fixed_unverified 패턴만 확정할 수 있다(지금: {p['status']})")
+        close_verified(conn, args.id, args.note or "수동 확정")
+        print(f"패턴 #{args.id}: verified")
+
+
+def assign(args):
+    with connect() as conn:
+        f = conn.execute("SELECT category FROM feedback WHERE feedback_id = ?", (args.id,)).fetchone()
+        if f is None:
+            sys.exit("없는 발생 id")
+        category = args.category or f["category"]
+        p, created = find_or_create_pattern(conn, category, slug(args.key), args.title)
+        conn.execute("UPDATE feedback SET pattern_id = ?, category = ? WHERE feedback_id = ?",
+                     (p["pattern_id"], category, args.id))
+        print(f"발생 {args.id} → 패턴 #{p['pattern_id']} {category}/{p['key']}" + (" (새 패턴)" if created else ""))
+
+
+def patterns(args):
+    where, params = [], []
+    if args.status:
+        where.append("p.status = ?"); params.append(args.status)
+    elif not args.all:
+        where.append("p.status IN ('open', 'fixed_unverified')")
+    if args.category:
+        where.append("p.category = ?"); params.append(args.category)
+    with connect() as conn:
+        sweep(conn)
+        rows = pattern_counts(conn, " WHERE " + " AND ".join(where) if where else "", params)
+    for p in rows:
+        if p["n"] < args.min_count:
+            continue
+        fixed = f"\t{p['fix_layer']}: {p['fix_ref']}" if p["fix_layer"] else ""
+        print(f"#{p['pattern_id']}\t{p['status']}\t×{p['n']}\t{p['category']}/{p['key']}\t{p['title']}{fixed}")
+
+
+def show(args):
+    with connect() as conn:
+        p = get_pattern(conn, args.id)
+        print(f"#{p['pattern_id']} {p['category']}/{p['key']} [{p['status']}] 재개 {p['reopen_count']}회")
+        print(f"  {p['title']}")
+        if p["fix_layer"]:
+            print(f"  방지책: {p['fix_layer']}: {p['fix_ref']} ({p['fixed_at']})")
+        for a in conn.execute("SELECT * FROM attempts WHERE pattern_id = ? ORDER BY attempt_id", (args.id,)):
+            print(f"  시도 {a['at']} {a['layer']} [{a['outcome']}] {a['ref']}" + (f" · {a['note']}" if a["note"] else ""))
+        for f in conn.execute("SELECT * FROM feedback WHERE pattern_id = ? ORDER BY feedback_id", (args.id,)):
+            print(f"  발생 {f['feedback_id']} {f['recorded_at']} {f['agent']} {f['kind']} [{f['fix_status']}] "
+                  f"{f['what_happened'][:160]}")
+
+
+def listing(args):
+    where, params = [], []
+    if args.status:
+        where.append("fix_status = ?"); params.append(args.status)
+    if args.agent:
+        where.append("agent = ?"); params.append(args.agent)
+    sql = ("SELECT feedback_id, recorded_at, agent, kind, category, fix_status, pattern_id, what_happened "
+           "FROM feedback" + (" WHERE " + " AND ".join(where) if where else "") +
+           " ORDER BY feedback_id DESC LIMIT ?")
+    with connect() as conn:
+        for row in conn.execute(sql, (*params, args.limit)):
+            print("\t".join(str(row[k]) for k in row.keys()))
+
+
+# 패턴 상태 기계. 상태(status)마다 허용된 다음 행동을 한 곳에 적는다.
+# 이 표가 add·resolve·verify·sweep의 실제 전이와 맞는지는 tests/test_state_machine.py가 본다.
+#   event: occur(발생 추가) · resolve(방지책 기록) · wontfix · verify(확정, 수동 또는 N세션 무재발)
+PATTERN_MACHINE = {
+    "open": {
+        "occur": "open",                    # 재발 횟수만 오른다
+        "resolve": "fixed_unverified",      # 방지책 기록(층 필수)
+        "wontfix": "wontfix",
+    },
+    "fixed_unverified": {
+        "occur": "open",                    # 방지책이 있었는데 재발 → 다시 열림(재개 +1)
+        "resolve": "fixed_unverified",      # 더 높은 층으로 교체(층 규칙 적용)
+        "verify": "verified",               # 수동 확정 또는 sweep(VERIFY_SESSIONS 무재발)
+    },
+    "verified": {
+        "occur": "open",                    # 확정 뒤에도 재발하면 다시 열림
+    },
+    "wontfix": {
+        "occur": "wontfix",                 # 닫힌 패턴의 발생은 기록만 한다
+    },
+}
+
+
+def pattern_actions(status, occurrences_left=None):
+    """상태에서 허용된 다음 행동과 안내 한 줄. 입력이 같으면 출력도 같다."""
+    if status == "open":
+        return ["resolve --layer memory|rule|script|hook --ref <위치>", "resolve --wontfix <이유>"]
+    if status == "fixed_unverified":
+        acts = ["resolve(더 높은 층) --layer … --ref …", "verify <id>"]
+        if occurrences_left is not None:
+            acts.append(f"무재발 {occurrences_left}세션 남음(0이면 sweep가 verified로 올린다)")
+        return acts
+    if status == "verified":
+        return ["(없음: 재발하면 add가 다시 연다)"]
+    return ["(없음)"]
+
+
+def status(args):
+    """패턴별 현재 상태와 허용된 다음 행동을 출력한다(에이전트가 작업 전에 먼저 읽는다)."""
+    with connect() as conn:
+        sweep(conn)
+        where = " WHERE p.pattern_id = ?" if args.pattern else ""
+        params = (args.pattern,) if args.pattern else ()
+        rows = pattern_counts(conn, where, params)
+        if args.pattern and not rows:
+            sys.exit("없는 패턴 id")
+        rows = sorted(rows, key=lambda r: r["pattern_id"])
+        for p in rows:
+            if p["status"] not in PATTERN_MACHINE:
+                print(f"#{p['pattern_id']} 알 수 없는 상태 {p['status']!r}: 장부를 확인한다")
+                continue
+            left = None
+            if p["status"] == "fixed_unverified" and p["fixed_at"]:
+                left = max(0, VERIFY_SESSIONS - sessions_since(p["fixed_at"]))
+            allowed = sorted(PATTERN_MACHINE[p["status"]])
+            print(f"#{p['pattern_id']} {p['category']}/{p['key']} [{p['status']}] ×{p['n']} 재개 {p['reopen_count']}회")
+            if p["fix_layer"]:
+                print(f"  방지책: {p['fix_layer']}: {p['fix_ref']}")
+            print(f"  다음 이벤트: {', '.join(allowed)}")
+            for a in pattern_actions(p["status"], left):
+                print(f"  - {a}")
+
+
+def fix(args):
+    with connect() as conn:
+        n = conn.execute("UPDATE feedback SET fix_status = ?, fix_ref = ?, fixed_at = ? "
+                         "WHERE feedback_id = ?", (args.status, args.ref, now(), args.id)).rowcount
+        print(f"갱신: {n} (사건 수습만 닫았다. 재발 방지는 패턴에 resolve로 기록한다)")
+
+
+def calls(args):
+    with connect() as conn:
+        row = conn.execute("SELECT agent, session_id, call_ids FROM feedback WHERE feedback_id = ?",
+                           (args.id,)).fetchone()
+    if row is None:
+        sys.exit("없는 id")
+    ids = json.loads(row["call_ids"])
+    if not ids:
+        print("연결된 exec 기록 없음"); return
+    meta = sqlite3.connect(SESSION_DB[row["agent"]])
+    marks = ",".join("?" * len(ids))
+    for r in meta.execute(f"SELECT call_id, called_at, substr(command, 1, 300) FROM exec_events "
+                          f"WHERE session_id = ? AND call_id IN ({marks}) ORDER BY event_index",
+                          (row["session_id"], *ids)):
+        print("\t".join(str(v) for v in r))
+
+
+def brief_text(cwd):
+    """세션 시작 때 넣을 요약. 같은 장부 상태면 항상 같은 글이 나온다."""
+    home = str(Path.home())
+    with connect() as conn:
+        here = set()
+        if cwd:
+            for r in conn.execute("SELECT DISTINCT pattern_id, cwd FROM feedback WHERE pattern_id IS NOT NULL"):
+                c = r["cwd"] or ""
+                if c == cwd or (c != home and cwd.startswith(c.rstrip("/") + "/")):
+                    here.add(r["pattern_id"])
+        rows = pattern_counts(conn, " WHERE p.status IN ('open', 'fixed_unverified')")
+    opened = [p for p in rows if p["status"] == "open" and (p["n"] >= 2 or p["pattern_id"] in here)]
+    opened.sort(key=lambda p: (p["pattern_id"] not in here, -p["n"]))
+    watching = [p for p in rows if p["status"] == "fixed_unverified"]
+    if not opened and not watching:
+        return ""
+    lines = ["지적 장부(~/session-tools/record-feedback)의 재발 패턴이다. 같은 실수를 되풀이하지 않는다."]
+    if opened:
+        lines.append("열린 패턴(방지책 없음):")
+        for p in opened[:8]:
+            mark = " · 이 디렉터리" if p["pattern_id"] in here else ""
+            lines.append(f"- #{p['pattern_id']} {p['category']}/{p['key']} ×{p['n']}{mark}: {p['title']}")
+    if watching:
+        lines.append("방지책 검증 중(재발하면 다시 열린다):")
+        for p in watching[:5]:
+            lines.append(f"- #{p['pattern_id']} {p['category']}/{p['key']}: {p['fix_layer']} {p['fix_ref']}")
+    lines.append("새 지적은 `record-feedback add --key <기존 키>`로 기록한다(키 목록: `record-feedback patterns`).")
+    text = "\n".join(lines)
+    return text if len(text) <= BRIEF_LIMIT else text[:BRIEF_LIMIT - 1] + "…"
+
+
+def brief(args):
+    print(brief_text(args.cwd or os.getcwd()))
+
+
+def hook(args):
+    try:
+        data = json.load(sys.stdin)
+        text = brief_text(data.get("cwd"))
+        if text:
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
+                                                     "additionalContext": text}}, ensure_ascii=False))
+    except Exception:  # 장부 문제로 세션 시작을 막지 않는다
+        pass
+    sys.exit(0)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    a = sub.add_parser("add")
+    a.add_argument("--agent", required=True, choices=SESSION_DB)
+    a.add_argument("--session", required=True)
+    a.add_argument("--kind", required=True, choices=KINDS)
+    a.add_argument("--category", required=True)
+    a.add_argument("--key", required=True, help="패턴 키(같은 실수면 같은 키)")
+    a.add_argument("--happened", required=True)
+    for name in ("title", "expected", "quote", "rule", "remedy", "calls", "no-calls", "cwd"):
+        a.add_argument(f"--{name}")
+    a.set_defaults(func=add)
+    pt = sub.add_parser("patterns")
+    pt.add_argument("--status", choices=P_STATUSES)
+    pt.add_argument("--category")
+    pt.add_argument("--min-count", type=int, default=1)
+    pt.add_argument("--all", action="store_true")
+    pt.set_defaults(func=patterns)
+    sh = sub.add_parser("show")
+    sh.add_argument("id", type=int)
+    sh.set_defaults(func=show)
+    rs = sub.add_parser("resolve")
+    rs.add_argument("id", type=int)
+    rs.add_argument("--layer", choices=LAYERS)
+    rs.add_argument("--ref")
+    rs.add_argument("--wontfix")
+    rs.add_argument("--user-decision")
+    rs.add_argument("--why-not-code")
+    rs.set_defaults(func=resolve)
+    vf = sub.add_parser("verify")
+    vf.add_argument("id", type=int)
+    vf.add_argument("--note")
+    vf.set_defaults(func=verify)
+    asg = sub.add_parser("assign")
+    asg.add_argument("id", type=int)
+    asg.add_argument("--key", required=True)
+    asg.add_argument("--title")
+    asg.add_argument("--category")
+    asg.set_defaults(func=assign)
+    li = sub.add_parser("list")
+    li.add_argument("--status", choices=STATUSES)
+    li.add_argument("--agent", choices=SESSION_DB)
+    li.add_argument("--limit", type=int, default=20)
+    li.set_defaults(func=listing)
+    f = sub.add_parser("fix")
+    f.add_argument("id", type=int)
+    f.add_argument("--ref", required=True)
+    f.add_argument("--status", choices=STATUSES[1:], default="fixed")
+    f.set_defaults(func=fix)
+    c = sub.add_parser("calls")
+    c.add_argument("id", type=int)
+    c.set_defaults(func=calls)
+    b = sub.add_parser("brief")
+    b.add_argument("--cwd")
+    b.set_defaults(func=brief)
+    h = sub.add_parser("hook")
+    h.add_argument("event", choices=["session-start"])
+    h.set_defaults(func=hook)
+    st = sub.add_parser("status", help="패턴별 상태와 허용된 다음 행동")
+    st.add_argument("pattern", nargs="?", type=int, help="패턴 id(생략하면 전체)")
+    st.set_defaults(func=status)
+    args = p.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

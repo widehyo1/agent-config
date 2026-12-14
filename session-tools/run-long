@@ -1,0 +1,537 @@
+#!/usr/bin/python3 -I
+"""긴 명령을 잠자기 방지, 전체 상한, 자식 정리, 로그와 함께 실행한다.
+
+사용: run-long --limit SEC (--positive CMD | --single REASON) [--positive-limit SEC]
+                (--quiet-max SEC | --progress REGEX --progress-max SEC [--progress-dir down|up]
+                 | --no-progress-check REASON)
+                [--retry-reset REASON] [--log FILE] [--display] [--grace SEC] -- COMMAND [ARG...]
+
+  --limit SEC   전체 상한. 잠잔 시간도 포함한다 (필수)
+  --positive CMD
+                양성 대조군 1건 명령(sh -c로 실행). 먼저 돌려 종료 코드 0일 때만 본 명령을
+                시작한다. 실패하면 본 명령을 돌리지 않고 종료 코드 3으로 끝난다.
+                반복 실행(여러 건·여러 단계)은 이것을 쓴다(CLAUDE.md "반복 실행은 양성
+                대조군 1건을 통과한 뒤에 시작한다")
+  --positive-limit SEC
+                양성 대조군의 상한 (기본: --limit와 600 가운데 작은 값)
+  --single REASON
+                반복 실행이 아닌 단건 명령임을 이유와 함께 밝힌다(로그 머리에 남는다).
+                --positive와 --single 가운데 하나는 꼭 준다(없으면 사용법 오류)
+  --quiet-max SEC
+                진전 선언 1: 출력이 진전이다. 시각·숫자를 가린 "줄 모양"이 SEC 동안 새로
+                나오지 않으면(출력이 아예 없는 것 포함) 정체로 보고 끝낸다. --progress를 함께
+                주면 값이 나아진 것도 진전으로 센다
+  --progress REGEX --progress-max SEC [--progress-dir down|up]
+                진전 선언 2: 로그 줄에서 REGEX의 첫 그룹(숫자)을 뽑아 진전으로 본다. 가장
+                좋았던 값(down: 최저, up: 최고. 기본 down)이 SEC 동안 갱신되지 않으면 정체.
+                --quiet-max와 함께 줄 수 있다
+  --no-progress-check REASON
+                진전을 정의할 수 없는 명령임을 이유와 함께 밝힌다. 감시하지 않는다.
+                진전 선언 셋 가운데 하나는 꼭 준다(없으면 사용법 오류)
+  --retry-reset REASON
+                같은 실패 차단(아래 76)의 횟수를 0으로 돌리고 실행한다. 사용자가 풀어 줄 때만 쓴다
+  --log FILE    출력 파일. 이미 있으면 거부한다 (기본: ~/.xr/logs/<exec_id>.log,
+                xr이 없으면 임시 파일)
+  --display     화면 꺼짐도 막는다. GUI, AX 작업에 쓴다
+  --grace SEC   SIGTERM 뒤 SIGKILL까지의 정리 시간 (기본: 10)
+
+출력: 시작 때 로그 경로, 끝나면 상태와 로그의 끝부분, 오류 줄.
+종료: 명령의 종료 코드. 상한 초과 124, 명령 없음 127, 신호 128+N, 사용법 오류 2,
+      양성 대조군 실패 3(본 명령은 돌지 않는다).
+      정체 75: 진전 선언을 못 지켰다. 실패가 아니라 "모름"이다. 로그 끝의 증거 묶음
+      (=== run-long stalled)을 읽고 원인을 확인한다.
+      차단 76: 같은 작업 디렉터리에서 같은 명령이 같은 실패로 연속 3회, 또는 실패 종류와
+      무관하게 6회 실패했다(최근 24시간, 성공하면 0으로). 본 명령은 돌지 않는다.
+
+부작용과 한계:
+  - 명령이 끝나면 같은 프로세스 그룹에 남은 자식도 종료한다.
+  - 상한·신호로 멈출 때는 setsid한 자손까지 종료한다. 이미 부모에서 분리된 데몬
+    (pg_ctl start 등)은 찾지 못하므로 명령의 SIGTERM 처리에서 정리한다.
+  - 셸 문법은 `-- sh -c '...'`로 넘긴다. stdin과 제어 터미널은 없다.
+  - 뚜껑 닫기와 수동 잠자기는 막지 못한다. 건별 상한은 명령 쪽에서 넣는다.
+  - 정체로 끝낼 때는 상한 초과와 같은 신호(SIGTERM, --grace 뒤 SIGKILL)를 보낸다.
+    중간 상태 정리는 명령의 SIGTERM 처리에 달려 있다.
+  - 정체 감시는 본 명령에만 건다. 양성 대조군은 --positive-limit만 본다.
+  - 30초 넘게 멈췄다 깨어나면(잠자기) 그 시간만큼 정체 시계를 늦춘다.
+  - xr이 있으면 실행 메타정보(명령, environ, 스크립트, 로그 경로, 상태)를 기록한다
+    (`xj ps`, `xj tail ID`로 조회). 자식에게 XR_EXEC_ID를 넘긴다. 기록이 실패해도
+    명령은 그대로 실행한다.
+의존성: python3, macOS(caffeinate, ps) 또는 Windows(SetThreadExecutionState, taskkill). 선택: xr(~/.cargo/bin/xr).
+"""
+import argparse
+import contextlib
+import ctypes
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+ERROR = re.compile(r"error|exception|traceback|fatal|fail|오류|실패", re.I)
+IS_WINDOWS = sys.platform == "win32"
+# RUN_LONG_XR: 시험할 때 설치 전의 xr 바이너리를 가리킨다
+XR = next((p for p in (
+    os.environ.get("RUN_LONG_XR"),
+    os.path.expanduser("~/.cargo/bin/xr.exe" if IS_WINDOWS else "~/.cargo/bin/xr"),
+    shutil.which("xr"),
+) if p and os.access(p, os.X_OK)), None)
+
+
+def xr_begin(command, log, detail, progress):
+    """xr에 시작을 기록한다. (exec_id, 로그 경로) 또는 실패 시 (None, None)."""
+    if XR is None:
+        return None, None
+    argv = [XR, "begin", "--pid", str(os.getpid()), "--detail", detail]
+    if log:
+        argv += ["--log", log]
+    # --progress는 새 xr만 안다. 옛 판이 옵션을 모른다고 할 때만 빼고 다시 기록한다.
+    for extra in (["--progress", progress], []):
+        try:
+            out = subprocess.run(argv + extra + ["--"] + command, capture_output=True, text=True, timeout=10)
+            if out.returncode == 0:
+                exec_id, path = out.stdout.strip().split("\t", 1)
+                return exec_id, path
+            if "unexpected argument" not in out.stderr:
+                break
+        except (OSError, ValueError, subprocess.SubprocessError):
+            break
+    return None, None
+
+
+def xr_end(exec_id, code, status):
+    if not exec_id:
+        return
+    state = ("succeeded" if code == 0 else "stalled" if status.startswith("stalled")
+             else "killed" if status in ("time limit",) or status.startswith("signal") else "failed")
+    # stalled는 새 xr만 안다. 옛 판이면 killed로 남긴다.
+    for name in dict.fromkeys((state, "killed" if state == "stalled" else state)):
+        try:
+            done = subprocess.run([XR, "end", exec_id, "--state", name, "--exit-code", str(code),
+                                   "--detail", status], capture_output=True, timeout=10)
+            if done.returncode == 0:
+                return
+        except (OSError, subprocess.SubprocessError):
+            return
+
+
+HEXISH = re.compile(r"\b[0-9a-fA-F]{7,}\b")
+NUMBER = re.compile(r"\d+(?:[.:/-]\d+)*")
+EVIDENCE = []  # 정체로 끝낼 때의 증거 묶음(끝에 그대로 출력한다)
+KINDS = {"quiet": "침묵", "flat": "제자리", "oscillating": "오르내림", "no-metric": "값 없음"}
+
+
+def shape(line):
+    """시각·숫자·ID를 가린 줄 모양. xr watch(src/main.rs line_shape)와 같은 규칙이다."""
+    line = HEXISH.sub(lambda m: "#" if any(c.isdigit() for c in m.group()) else m.group(), line)
+    return " ".join(NUMBER.sub("#", line).split())[:200]
+
+
+def clock(stamp):
+    return time.strftime("%H:%M:%S", time.localtime(stamp))
+
+
+class Watch:
+    """로그를 따라 읽으며 진전 선언(--quiet-max, --progress)을 지키는지 본다."""
+
+    def __init__(self, path, start, quiet_max, pattern, progress_max, direction):
+        self.file = open(path, "rb")
+        self.file.seek(start)
+        self.buffer = b""
+        self.quiet_max, self.pattern, self.progress_max = quiet_max, pattern, progress_max
+        self.better = (lambda new, old: new < old) if direction == "down" else (lambda new, old: new > old)
+        now = time.time()
+        self.last_output = self.last_new = self.best_at = now
+        self.shapes = {}  # 모양 -> [횟수, 처음, 마지막, 예시]
+        self.best = self.last = self.low = self.high = None
+        self.seen = 0  # 값이 뽑힌 줄 수
+        self.since_best = set()
+
+    def feed(self, now):
+        data = self.file.read()
+        if not data:
+            return
+        self.last_output = now
+        *lines, self.buffer = (self.buffer + data).split(b"\n")
+        for raw in lines:
+            line = raw.decode(errors="replace").rstrip("\r")
+            key = shape(line)
+            if not key:
+                continue
+            entry = self.shapes.get(key)
+            if entry is None:
+                if len(self.shapes) < 5000:
+                    self.shapes[key] = [1, now, now, line[:200]]
+                self.last_new = now
+            else:
+                entry[0] += 1
+                entry[2] = now
+            if self.pattern is None:
+                continue
+            found = self.pattern.search(line)
+            try:
+                value = float(found.group(1)) if found else None
+            except (IndexError, TypeError, ValueError):
+                value = None
+            if value is None:
+                continue
+            self.seen += 1
+            self.last = value
+            self.low = value if self.low is None else min(self.low, value)
+            self.high = value if self.high is None else max(self.high, value)
+            if self.best is None or self.better(value, self.best):
+                self.best, self.best_at, self.since_best = value, now, set()
+                self.last_new = now  # 값이 나아진 것도 --quiet-max의 진전으로 센다
+            elif len(self.since_best) < 1000:
+                self.since_best.add(value)
+
+    def shift(self, gap):
+        self.last_output += gap
+        self.last_new += gap
+        self.best_at += gap
+
+    def verdict(self, now):
+        """정체면 (종류, 설명), 아니면 None."""
+        if self.pattern is not None and now - self.best_at >= self.progress_max:
+            if self.seen == 0:
+                kind = "quiet" if now - self.last_output >= self.progress_max else "no-metric"
+            elif not self.since_best:
+                kind = "quiet" if now - self.last_output >= self.progress_max else "flat"
+            else:
+                kind = "flat" if len(self.since_best) == 1 else "oscillating"
+            return kind, (f"--progress: 가장 좋았던 값 {self.best}이(가) {now - self.best_at:.0f}s 동안 "
+                          f"갱신되지 않았다(상한 {self.progress_max:g}s)")
+        if self.quiet_max is not None and now - self.last_new >= self.quiet_max:
+            kind = "quiet" if now - self.last_output >= self.quiet_max else "flat"
+            return kind, (f"--quiet-max: 새 줄 모양이 {now - self.last_new:.0f}s 동안 없었다"
+                          f"(상한 {self.quiet_max:g}s)")
+        return None
+
+    def evidence(self, kind, why, now, spent, limit, child):
+        out = [f"=== run-long stalled: {kind} ({KINDS[kind]}) — {why}",
+               f"경과 {spent:.0f}s, 전체 상한까지 {max(0, limit - spent):.0f}s 남음. "
+               f"마지막 출력 {clock(self.last_output)}, 마지막 새 줄 모양 {clock(self.last_new)}",
+               "이 판정은 '모름'이다: 아래 증거로 원인을 확인하기 전에는 진행 중이라고 보고하지 않는다."]
+        if self.pattern is not None:
+            out.append(f"감시 값: 뽑힌 줄 {self.seen}, 가장 좋았던 값 {self.best}({clock(self.best_at)}), "
+                       f"최근 {self.last}, 최저 {self.low}, 최고 {self.high}, "
+                       f"그 뒤 나온 서로 다른 값 {len(self.since_best)}개")
+        rows = sorted(self.shapes.values(), key=lambda e: (-e[0], -e[2]))[:8]
+        out.append(f"줄 모양 {len(self.shapes)}종 가운데 많이 나온 것(횟수, 처음~마지막, 예시):")
+        out += [f"  {count:>5}  {clock(first)}~{clock(last)}  {sample}" for count, first, last, sample in rows]
+        try:
+            pids = sorted(related(child.pid, processes(), {}))
+            listing = subprocess.run(["/bin/ps", "-o", "pid=,etime=,time=,command=", "-p",
+                                      ",".join(map(str, pids))], capture_output=True, text=True,
+                                     errors="replace").stdout.splitlines() if pids else []
+        except OSError:
+            listing = []
+        out.append(f"프로세스 {len(listing)}개(pid, 경과, CPU 시간, 명령):")
+        out += [f"  {line.strip()[:200]}" for line in listing[:15]]
+        return "\n".join(out) + "\n"
+
+
+def breaker(command, reset):
+    """같은 실패 차단(xr breaker). 막아야 하면 안내문, 아니면 None. xr이 없거나 옛 판이면 통과."""
+    if XR is None:
+        return None
+    try:
+        if reset is not None:
+            subprocess.run([XR, "breaker", "--reset", reset, "--"] + command, capture_output=True, timeout=20)
+        out = subprocess.run([XR, "breaker", "--json", "--"] + command, capture_output=True, text=True, timeout=20)
+        verdict = json.loads(out.stdout) if out.returncode == 0 else {}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if verdict.get("allowed", True):
+        return None
+    lines = [f"run-long: 같은 실패가 반복되어 시작하지 않는다({verdict.get('reason')}). 종료 코드 76.",
+             f"  명령 모양: {verdict.get('cmd_norm')}  (같은 실패 연속 {verdict.get('same_signature')}회, "
+             f"성공 없이 실패 {verdict.get('failures')}회, 최근 {verdict.get('window_hours')}시간)"]
+    for item in verdict.get("recent", []):
+        lines.append(f"  - {item.get('exec_id')} {item.get('ended_at')} {item.get('signature')} "
+                     f"exit={item.get('exit_code')} log={item.get('log')}")
+    lines.append("  같은 방식으로 다시 시도하지 말고 위 로그로 원인을 확인해 사용자에게 보고한다. "
+                 "사용자가 풀어 주면 --retry-reset '<이유>'를 붙여 실행한다.")
+    return "\n".join(lines)
+
+
+class Parser(argparse.ArgumentParser):
+    def format_help(self):
+        return __doc__
+
+
+def seconds(text):
+    value = float(text)
+    if not 0 < value < float("inf"):
+        raise argparse.ArgumentTypeError("0보다 큰 초 단위 값이어야 한다")
+    return value
+
+
+def processes():
+    """pid -> (ppid, pgid, 시작 시각). 좀비는 뺀다."""
+    out = subprocess.run(["/bin/ps", "-axo", "pid=,ppid=,pgid=,state=,lstart="],
+                         capture_output=True, text=True, errors="replace").stdout
+    found = {}
+    for line in out.splitlines():
+        part = line.split(None, 4)
+        if len(part) == 5 and not part[3].startswith("Z"):
+            found[int(part[0])] = (int(part[1]), int(part[2]), part[4])
+    return found
+
+
+def related(root, table, known):
+    """root의 그룹과 자손. 시작 시각을 함께 들고 있어 PID 재사용을 오인하지 않는다."""
+    wanted = {p for p, (_, group, _) in table.items() if group == root}
+    wanted |= {p for p, born in known.items() if p in table and table[p][2] == born}
+    while True:
+        more = {p for p, (parent, _, _) in table.items() if parent in wanted} - wanted
+        if not more:
+            return {p: table[p][2] for p in wanted}
+        wanted |= more
+
+
+def send(targets, number):
+    for pid in targets:
+        try:
+            os.kill(pid, number)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def cleanup(child, grace):
+    if IS_WINDOWS:
+        if child.poll() is None:
+            child.terminate()
+            end = time.time() + grace
+            while child.poll() is None and time.time() < end:
+                time.sleep(0.2)
+            if child.poll() is None:
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(child.pid)],
+                               capture_output=True)
+        child.wait()
+        return
+    known = related(child.pid, processes(), {})
+    send(known, signal.SIGTERM)
+    end = time.time() + grace
+    while known and time.time() < end:
+        child.poll()
+        time.sleep(0.2)
+        known = related(child.pid, processes(), known)
+    send(known, signal.SIGKILL)
+    child.wait()
+
+
+@contextlib.contextmanager
+def keep_awake(display):
+    """OS별 절전 방지 어댑터."""
+    if sys.platform == "darwin" and os.access("/usr/bin/caffeinate", os.X_OK):
+        proc = subprocess.Popen(["/usr/bin/caffeinate", "-di" if display else "-i", "-w", str(os.getpid())])
+        try:
+            yield
+        finally:
+            proc.terminate()
+            proc.wait()
+    elif IS_WINDOWS:
+        es_continuous, es_system, es_display = 0x80000000, 0x00000001, 0x00000002
+        flags = es_continuous | es_system | (es_display if display else 0)
+        ctypes.windll.kernel32.SetThreadExecutionState(flags)
+        try:
+            yield
+        finally:
+            ctypes.windll.kernel32.SetThreadExecutionState(es_continuous)
+    else:
+        yield
+
+
+def report(path):
+    tail, errors = [], []
+    with open(path, errors="replace") as log:
+        for number, line in enumerate(log, 1):
+            line = line.rstrip("\n")[:300]
+            tail = (tail + [line])[-15:]
+            if ERROR.search(line):
+                errors = (errors + [f"{number}: {line}"])[-20:]
+    for title, lines in (("tail", tail), ("error lines", errors)):
+        if lines:
+            print(f"--- {title}", *lines, sep="\n")
+
+
+def execute(command, fd, limit, grace, caught, watch=None):
+    """명령 하나를 상한·신호·자식 정리와 함께 실행한다. (종료 코드, 상태, 걸린 시간).
+
+    watch(path, start)를 주면 진전 선언을 감시해 정체일 때 75로 끝낸다.
+    """
+    started = time.time()  # monotonic은 macOS 잠자기 동안 멈추므로 쓰지 않는다
+    watcher = watch() if watch else None
+    tick = looked = started
+    popen_kwargs = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if IS_WINDOWS else {"start_new_session": True}
+    try:
+        child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=fd, stderr=fd,
+                                 **popen_kwargs)
+    except OSError as error:
+        print(f"run-long: 실행 실패: {error}", file=sys.stderr)
+        return 127, "not started", 0.0
+    try:
+        while True:
+            if caught:
+                code, status = 128 + caught[0], f"signal {caught[0]}"
+                break
+            result = child.poll()
+            if result is not None:
+                code, status = (result if result >= 0 else 128 - result), "exited"
+                break
+            now = time.time()
+            if now - started >= limit:
+                code, status = 124, "time limit"
+                break
+            if watcher is not None:
+                if now - tick > 30:  # 잠자기에서 깨어남: 잔 시간은 정체로 세지 않는다
+                    watcher.shift(now - tick)
+                if now - looked >= 1:
+                    looked = now
+                    watcher.feed(now)
+                    found = watcher.verdict(now)
+                    if found:
+                        EVIDENCE.append(watcher.evidence(*found, now, now - started, limit, child))
+                        os.write(fd, EVIDENCE[-1].encode())
+                        code, status = 75, f"stalled {found[0]}"
+                        break
+            tick = now
+            time.sleep(0.2)
+    finally:
+        cleanup(child, grace)
+    return code, status, time.time() - started
+
+
+def main():
+    parser = Parser(prog="run-long", usage="run-long --limit SEC [옵션] -- COMMAND [ARG...]")
+    parser.add_argument("--limit", type=seconds, required=True)
+    parser.add_argument("--grace", type=seconds, default=10)
+    parser.add_argument("--log")
+    parser.add_argument("--display", action="store_true")
+    gate = parser.add_mutually_exclusive_group()
+    gate.add_argument("--positive")
+    gate.add_argument("--single")
+    parser.add_argument("--positive-limit", type=seconds)
+    parser.add_argument("--quiet-max", type=seconds)
+    parser.add_argument("--progress")
+    parser.add_argument("--progress-max", type=seconds)
+    parser.add_argument("--progress-dir", choices=("down", "up"), default="down")
+    parser.add_argument("--no-progress-check")
+    parser.add_argument("--retry-reset")
+    parser.add_argument("command", nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    if not command:
+        parser.error("실행할 명령이 없다")
+    if args.positive is None and args.single is None:
+        parser.error("--positive CMD(양성 대조군 1건) 또는 --single REASON(단건 실행의 이유)을 "
+                     "준다. 반복 실행은 양성 대조군 1건을 통과한 뒤에 시작한다")
+    if args.positive is not None and not args.positive.strip():
+        parser.error("--positive 명령이 비었다")
+    if args.single is not None and not args.single.strip():
+        parser.error("--single 이유가 비었다")
+    if args.positive_limit is not None and args.positive is None:
+        parser.error("--positive-limit는 --positive와 함께 쓴다")
+
+    declared = args.quiet_max is not None or args.progress is not None
+    if args.no_progress_check is None and not declared:
+        parser.error("진전 선언이 없다: --quiet-max SEC(새 줄 모양이 SEC 동안 없으면 정체), "
+                     "--progress REGEX --progress-max SEC(뽑은 숫자가 SEC 동안 나아지지 않으면 정체), "
+                     "--no-progress-check REASON(감시하지 않는 이유) 가운데 하나를 준다")
+    if args.no_progress_check is not None and (declared or not args.no_progress_check.strip()):
+        parser.error("--no-progress-check는 이유와 함께 단독으로 쓴다(--quiet-max, --progress와 함께 못 쓴다)")
+    if (args.progress is None) != (args.progress_max is None):
+        parser.error("--progress REGEX와 --progress-max SEC는 함께 준다")
+    pattern = None
+    if args.progress is not None:
+        try:
+            pattern = re.compile(args.progress)
+        except re.error as error:
+            parser.error(f"--progress 정규식이 틀렸다: {error}")
+        if pattern.groups < 1:
+            parser.error("--progress 정규식에 숫자를 뽑을 그룹 ( )이 없다")
+    if args.retry_reset is not None and not args.retry_reset.strip():
+        parser.error("--retry-reset 이유가 비었다")
+
+    if args.log and os.path.exists(args.log):
+        parser.error(f"로그를 만들 수 없다: 이미 있다: {args.log}")
+    refused = breaker(command, args.retry_reset)
+    if refused:
+        print(refused)
+        return 76
+    detail = f"single: {args.single}" if args.single is not None else f"positive: {args.positive}"
+    if args.no_progress_check is not None:
+        progress = f"none: {args.no_progress_check}"
+    else:
+        progress = " ".join(filter(None, [
+            f"quiet-max={args.quiet_max:g}" if args.quiet_max is not None else "",
+            f"progress-max={args.progress_max:g} dir={args.progress_dir} re={args.progress}" if pattern else ""]))
+    exec_id, xr_log = xr_begin(command, os.path.abspath(args.log) if args.log else None, detail, progress)
+    try:
+        if args.log or xr_log:
+            path = os.path.abspath(args.log) if args.log else xr_log
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_APPEND, 0o600)
+        else:
+            fd, path = tempfile.mkstemp(prefix="run-long-", suffix=".log")
+    except OSError as error:
+        xr_end(exec_id, 2, f"log open failed: {error}")
+        parser.error(f"로그를 만들 수 없다: {error}")
+    if exec_id:
+        os.environ["XR_EXEC_ID"] = exec_id
+
+    caught = []
+    for name in ("SIGTERM", "SIGINT", "SIGHUP"):
+        number = getattr(signal, name, None)
+        if number is not None:
+            signal.signal(number, lambda n, _frame: caught.append(n))
+
+    xr_note = f" exec_id={exec_id} (xj tail {exec_id})" if exec_id else ""
+    print(f"run-long: log={path} limit={args.limit:g}s{xr_note}", flush=True)
+    started = time.time()
+    code, status = 1, "run-long internal error"
+    with keep_awake(args.display):
+        try:
+            try:
+                os.write(fd, f"=== run-long progress: {progress}\n".encode())
+                if args.single is not None:
+                    os.write(fd, f"=== run-long single: {args.single}\n".encode())
+                else:
+                    limit = args.positive_limit or min(args.limit, 600)
+                    os.write(fd, f"=== run-long positive control (limit {limit:g}s): "
+                                 f"{args.positive}\n".encode())
+                    pos_cmd = ["cmd", "/c", args.positive] if IS_WINDOWS else ["/bin/sh", "-c", args.positive]
+                    code, status, spent = execute(pos_cmd, fd, limit, args.grace, caught)
+                    os.write(fd, f"=== run-long positive control {status} code={code} "
+                                 f"elapsed={spent:.1f}s\n".encode())
+                    print(f"run-long: positive control {status} code={code} elapsed={spent:.1f}s",
+                          flush=True)
+                    if code != 0:
+                        print(f"run-long: 양성 대조군 실패로 본 명령을 시작하지 않는다 log={path}")
+                        report(path)
+                        code, status = 3, f"positive control {status} code={code}"
+                        return 3
+                    os.write(fd, b"=== run-long main command\n")
+                watch = None
+                if declared:
+                    start = os.fstat(fd).st_size
+                    watch = lambda: Watch(path, start, args.quiet_max, pattern, args.progress_max, args.progress_dir)
+                code, status, _ = execute(command, fd, args.limit - (time.time() - started),
+                                          args.grace, caught, watch)
+            finally:
+                os.close(fd)
+            print(f"run-long: {status} code={code} elapsed={time.time() - started:.1f}s log={path}")
+            if EVIDENCE:
+                print(EVIDENCE[-1], end="")
+            else:
+                report(path)
+            return code
+        finally:
+            xr_end(exec_id, code, status)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

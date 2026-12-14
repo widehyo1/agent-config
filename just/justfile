@@ -1,0 +1,16 @@
+# 전역 justfile. `just -g`: fzf로 골라 실행, `just -g <묶음> <recipe>`: 바로 실행, `just -g --list --list-submodules`: 전체 목록
+# 묶음(mod)은 ~/.config/just/<묶음>/mod.just 이고, 묶음 recipe는 그 폴더에서 실행된다.
+# 현재 디렉터리를 대상으로 하는 recipe에는 [no-cd]를 붙인다. --choose는 필수 인자가 있는 recipe를 보여 주지 않으므로 인자에는 기본값을 둔다.
+
+# Claude 아티팩트 → 공유용 단일 HTML
+mod artifact
+# macOS 로컬 앱 번들 (node 웹앱 → /Applications/<이름>.app)
+mod mac
+# 세션 메타DB 조회 (Claude·Codex 세션 기록: 세션 찾기, 대화, 도구 호출)
+mod sess
+
+alias artifact-share := artifact::share
+
+[private]
+default:
+    @just -g --choose --chooser "fzf --height=60% --reverse --prompt='just -g> ' --preview='just -g --show {}' --preview-window=down,50%"

@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Claude 아티팩트 원본(HTML 조각 또는 .md)을 혼자 열리는 공유용 HTML 한 파일로 바꾼다.
+
+- HTML 조각이면 <!doctype html>, charset, viewport, <head>/<body>를 씌운다.
+- .md 이면 pandoc으로 HTML로 바꾼 뒤 같은 방식으로 감싼다.
+- 상대 경로로 참조한 로컬 css/js/이미지/폰트를 인라인(data URI 또는 <style>/<script>)한다.
+- claude: 전용 meta 태그는 지운다.
+- 원격 URL(https://...)은 그대로 둔다.
+
+사용: artifact-share <원본.html|.md> [출력.html]
+출력을 생략하면 <원본이름>.share.html 을 원본 옆에 만든다.
+"""
+import base64
+import html
+import mimetypes
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+REMOTE = re.compile(r"^(?:[a-z][a-z0-9+.-]*:|//|#)", re.I)
+
+
+def local_path(base: Path, ref: str) -> Path | None:
+    if not ref or REMOTE.match(ref):
+        return None
+    p = (base / ref.split("?", 1)[0].split("#", 1)[0]).resolve()
+    return p if p.is_file() else None
+
+
+def data_uri(p: Path) -> str:
+    mime = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
+    return f"data:{mime};base64,{base64.b64encode(p.read_bytes()).decode()}"
+
+
+def inline_css_urls(css: str, base: Path) -> str:
+    def rep(m):
+        ref = m.group(2)
+        p = local_path(base, ref)
+        return f"url({m.group(1)}{data_uri(p)}{m.group(1)})" if p else m.group(0)
+
+    return re.sub(r"""url\((['"]?)([^'")]+)\1\)""", rep, css)
+
+
+def inline_assets(doc: str, base: Path) -> str:
+    # <link rel="stylesheet" href="local.css"> -> <style>
+    def link_rep(m):
+        tag = m.group(0)
+        if not re.search(r"""rel=["']?stylesheet""", tag, re.I):
+            return tag
+        href = re.search(r"""href=["']([^"']+)["']""", tag)
+        p = local_path(base, href.group(1)) if href else None
+        if not p:
+            return tag
+        return f"<style>\n{inline_css_urls(p.read_text(), p.parent)}\n</style>"
+
+    doc = re.sub(r"<link\b[^>]*>", link_rep, doc, flags=re.I)
+
+    # <script src="local.js"></script> -> inline
+    def script_rep(m):
+        attrs = m.group(1)
+        src = re.search(r"""src=["']([^"']+)["']""", attrs)
+        p = local_path(base, src.group(1)) if src else None
+        if not p:
+            return m.group(0)
+        attrs = re.sub(r"""\s*src=["'][^"']+["']""", "", attrs)
+        body = p.read_text().replace("</script", "<\\/script")
+        return f"<script{attrs}>\n{body}\n</script>"
+
+    doc = re.sub(r"<script\b([^>]*)>\s*</script>", script_rep, doc, flags=re.I)
+
+    # src="local.png" / poster / srcset 단일 값 -> data URI
+    def attr_rep(m):
+        p = local_path(base, m.group(3))
+        return f"{m.group(1)}={m.group(2)}{data_uri(p)}{m.group(2)}" if p else m.group(0)
+
+    doc = re.sub(r"""\b(src|poster)=(["'])([^"']+)\2""", attr_rep, doc, flags=re.I)
+
+    # <a href="local.json" ...> 같은 다운로드 링크도 인라인 (html 제외)
+    def href_rep(m):
+        p = local_path(base, m.group(2))
+        if not p or p.suffix.lower() in {".html", ".htm"}:
+            return m.group(0)
+        return f"href={m.group(1)}{data_uri(p)}{m.group(1)}"
+
+    doc = re.sub(r"""\bhref=(["'])([^"']+)\1""", href_rep, doc, flags=re.I)
+
+    # <style> 안 url(...)
+    doc = re.sub(
+        r"(<style\b[^>]*>)(.*?)(</style>)",
+        lambda m: m.group(1) + inline_css_urls(m.group(2), base) + m.group(3),
+        doc,
+        flags=re.I | re.S,
+    )
+    return doc
+
+
+def md_to_html(src: Path) -> str:
+    r = subprocess.run(
+        ["pandoc", "-f", "gfm", "-t", "html5", str(src)],
+        capture_output=True, text=True, check=True, timeout=60,
+    )
+    return r.stdout
+
+
+MD_STYLE = """<style>
+:root{color-scheme:light dark}
+body{max-width:860px;margin:0 auto;padding:40px 20px 64px;font:16px/1.65 -apple-system,"Apple SD Gothic Neo","Malgun Gothic",system-ui,sans-serif}
+pre,code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.9em}
+pre{padding:12px 14px;overflow-x:auto;border-radius:6px;background:rgba(127,127,127,.12)}
+:not(pre)>code{padding:.1em .35em;border-radius:4px;background:rgba(127,127,127,.12)}
+table{border-collapse:collapse;display:block;overflow-x:auto}
+th,td{border:1px solid rgba(127,127,127,.35);padding:6px 10px;text-align:left}
+img{max-width:100%}
+</style>"""
+
+
+def wrap(fragment: str, title: str, extra_head: str = "") -> str:
+    if re.match(r"\s*<!doctype", fragment, re.I):
+        return fragment
+    head_tags = []
+    if not re.search(r"<title\b", fragment, re.I):
+        head_tags.append(f"<title>{html.escape(title)}</title>")
+    lang = "ko" if re.search(r"[가-힣]", fragment) else "en"
+    return (
+        f'<!doctype html>\n<html lang="{lang}">\n<head>\n<meta charset="utf-8">\n'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+        + "\n".join(head_tags) + extra_head
+        + "\n</head>\n<body>\n" + fragment + "\n</body>\n</html>\n"
+    )
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] in {"-h", "--help"}:
+        print(__doc__.strip())
+        sys.exit(0 if len(sys.argv) > 1 else 2)
+    src = Path(sys.argv[1]).expanduser().resolve()
+    if not src.is_file():
+        sys.exit(f"없는 파일: {src}")
+    out = Path(sys.argv[2]).expanduser() if len(sys.argv) > 2 else src.with_suffix(".share.html")
+
+    if src.suffix.lower() in {".md", ".markdown"}:
+        body = md_to_html(src)
+        h1 = re.search(r"<h1[^>]*>(.*?)</h1>", body, re.S)
+        title = re.sub(r"<[^>]+>", "", h1.group(1)).strip() if h1 else src.stem
+        doc = wrap(body, title, "\n" + MD_STYLE)
+    else:
+        text = src.read_text()
+        if "frame.claudeusercontent.com" in text and "frame-shell" in text:
+            sys.exit(
+                "이 파일은 브라우저에서 저장한 claude.ai 아티팩트 껍데기라 본문이 없습니다.\n"
+                "아티팩트를 게시한 원본 .html/.md 파일(보통 세션 scratchpad)을 넘기세요."
+            )
+        doc = wrap(text, src.stem)
+
+    doc = re.sub(r"""<meta\s+name=["']claude:[^>]*>\s*""", "", doc, flags=re.I)
+    doc = inline_assets(doc, src.parent)
+    out.write_text(doc)
+    print(out)
+
+
+if __name__ == "__main__":
+    main()
