@@ -1,0 +1,47 @@
+{
+  "model": "Gemini 4 Hydrogen (Medium)",
+  "notifications": true,
+  "permissions": {
+    "allow": [
+      "read_file(*)",
+      "read_file(__HOME__/.config/just)",
+      "write_file(__HOME__/.gemini/config)",
+      "write_file(__HOME__/.xr)",
+      "mcp(githits/quick_start)",
+      "mcp(githits/research)",
+      "mcp(githits/search)",
+      "mcp(githits/read)",
+      "mcp(githits/grep)",
+      "command(agy)",
+      "command(just)",
+      "command(select-claude-session)",
+      "command(select-codex-session)",
+      "command(select-agy-session)",
+      "command(dump-json-refs)",
+      "command(profile-json-refs)",
+      "write_file(__HOME__/claude-session-info.sqlite3)",
+      "write_file(__HOME__/codex-session-info.sqlite3)",
+      "write_file(__HOME__/agy-session-info.sqlite3)",
+      "write_file(__HOME__/agent-feedback.sqlite3)"
+    ]
+  },
+  "pickerGrouping": "grouped",
+  "statusLine": {
+    "type": "command",
+    "command": "~/.config/agy/statusline.py",
+    "enabled": true,
+    "stack_with_default": true
+  },
+  "trustedWorkspaces": [
+    "__HOME__",
+    "__HOME__/gitclone/xr",
+    "__HOME__/gitclone/agent-config",
+    "__HOME__/gitclone/agent-guards",
+    "__HOME__/lab"
+  ],
+  "usageIndicators": [
+    "context",
+    "quota",
+    "reset"
+  ]
+}

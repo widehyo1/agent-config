@@ -1,18 +1,18 @@
 # 로컬 에이전트 도구·실험 저장소 소스맵 (`xr` · `lab` · `agent-guards`)
 
 - 작성일: 2026-12-14
-- 대상: `/Users/widehyo/gitclone/xr`, `/Users/widehyo/lab`, `/Users/widehyo/gitclone/agent-guards`
+- 대상: `__HOME__/gitclone/xr`, `__HOME__/lab`, `__HOME__/gitclone/agent-guards`
 - 목적: 에이전트 실행 기록(`xr`), 실험실(`lab`), 훅 기반 실수 방지 가드(`agent-guards`)의 파일 위치와 역할을 한곳에서 바로 찾도록 정리한다.
 
 ## 1. 한눈에
 
 | 구분 | 경로 | 역할 | 진입점·명령 |
 |---|---|---|---|
-| **xr** | `/Users/widehyo/gitclone/xr` | 에이전트 Bash 호출·감독 실행 메타정보·로그 기록 및 `xj` 조회 CLI | `xr`, `xj` (`just install`, `just hooks`) |
-| **lab** | `/Users/widehyo/lab` | 터미널·GUI 키 입력·실행 기록·지연 탐지 등 독립 실험 모음 | 실험별 폴더 내 가이드/스크립트 |
-| **agent-guards** | `/Users/widehyo/gitclone/agent-guards` | 지적 장부(`record-feedback`)의 재발 패턴을 코드로 차단하는 hook 모음 | `just check`, `just status`, `just install` |
+| **xr** | `__HOME__/gitclone/xr` | 에이전트 Bash 호출·감독 실행 메타정보·로그 기록 및 `xj` 조회 CLI | `xr`, `xj` (`just install`, `just hooks`) |
+| **lab** | `__HOME__/lab` | 터미널·GUI 키 입력·실행 기록·지연 탐지 등 독립 실험 모음 | 실험별 폴더 내 가이드/스크립트 |
+| **agent-guards** | `__HOME__/gitclone/agent-guards` | 지적 장부(`record-feedback`)의 재발 패턴을 코드로 차단하는 hook 모음 | `just check`, `just status`, `just install` |
 
-## 2. `xr` (`/Users/widehyo/gitclone/xr`)
+## 2. `xr` (`__HOME__/gitclone/xr`)
 
 에이전트 명령 메타정보를 날짜별 JSONL spool에 남기고 `xj`와 DuckDB 뷰로 조회한다.
 
@@ -28,7 +28,7 @@
 | `docs/schema.md`, `docs/plans/` | 메타 스키마 문서 및 설계·계획 문서 |
 | `tests/` | 통합 테스트 |
 
-## 3. `lab` (`/Users/widehyo/lab`)
+## 3. `lab` (`__HOME__/lab`)
 
 기능 검증 및 OS/터미널/파이프라인 단위 실험 디렉터리.
 
@@ -42,7 +42,7 @@
 | `2026-12-10-stalled-wait-detection/` | 멈춘 대기(stalled wait) 탐지 실험 |
 | `2026-12-10-youtube-access/` | YouTube 접근 관련 실험 |
 
-## 4. `agent-guards` (`/Users/widehyo/gitclone/agent-guards`)
+## 4. `agent-guards` (`__HOME__/gitclone/agent-guards`)
 
 `~/session-tools/record-feedback` 장부에서 반복된 에이전트 실수를 PreToolUse/Stop hook으로 차단·경고한다.
 

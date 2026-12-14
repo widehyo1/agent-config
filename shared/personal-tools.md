@@ -7,11 +7,11 @@
 
 | 도구 | 위치 / 진입점 | 용도 |
 |---|---|---|
-| `duckdb` | `/Users/widehyo/.local/bin/duckdb` | CSV·Parquet·JSONL 등 로컬 데이터 SQL 질의 및 변환 |
-| `rg` | `/opt/homebrew/bin/rg` | 고속 텍스트·코드 패턴 검색 (`ripgrep`) |
-| `fd` | `/opt/homebrew/bin/fd` | 고속 파일·디렉터리 탐색 |
-| `xlsx2csv` (`x2c`) | `/Users/widehyo/.local/bin/xlsx2csv` | Excel(`.xlsx`) 시트를 CSV로 변환 |
-| `csvkit` (`csvcut`, `csvstat`, `csvlook` 등) | `/Users/widehyo/uv_toolbox/.venv/bin/` | CSV 컬럼 추출·통계·표 출력 (`~/.cli/bin/csvcolumns`, `csvcounts`에서도 사용) |
+| `duckdb` | `__HOME__/.local/bin/duckdb` (또는 `PATH`) | CSV·Parquet·JSONL 등 로컬 데이터 SQL 질의 및 변환 |
+| `rg` | `rg` (`PATH`) | 고속 텍스트·코드 패턴 검색 (`ripgrep`) |
+| `fd` | `fd` (`PATH`) | 고속 파일·디렉터리 탐색 |
+| `xlsx2csv` (`x2c`) | `__HOME__/.local/bin/xlsx2csv` (또는 `PATH`) | Excel(`.xlsx`) 시트를 CSV로 변환 |
+| `csvkit` (`csvcut`, `csvstat`, `csvlook` 등) | `__HOME__/uv_toolbox/.venv/bin/` | CSV 컬럼 추출·통계·표 출력 (`~/.cli/bin/csvcolumns`, `csvcounts`에서도 사용) |
 
 ## 2. `~/.cli` 개인 스크립트·바이너리
 
@@ -37,7 +37,7 @@
 | `select-agy-session` | `sas` | Antigravity CLI(`agy`) 세션 메타DB 색인(`index`)·재생(`replay`)·TUI 선택 |
 | `select-claude-session` | `scss` | Claude Code 세션 메타DB 색인·재생·TUI 선택 |
 | `select-codex-session` | `scs` | Codex 세션 메타DB 색인·재생·TUI 선택 |
-| `xr`, `xj` | — | 에이전트 실행 이력·로그 추적 및 조회 (`/Users/widehyo/gitclone/xr`) |
+| `xr`, `xj` | — | 에이전트 실행 이력·로그 추적 및 조회 (`__HOME__/gitclone/xr`) |
 | `dump-json-refs`, `profile-json-refs` | — | JSON `$ref` 덤프 및 프로파일링 |
 | `analyze-qdirstat-diff` | `aqd` | `qdirstat` 디스크 스냅샷 비교 |
 | `ls-lr-analyzer` | `llr` | `ls -lR` 디렉터리 스냅샷 분석 |

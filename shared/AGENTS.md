@@ -7,16 +7,16 @@
 - **Python**: 전역에 설치하지 말고 `./uv_toolbox/`를 이용한다.
 - **Node**: `nvm` 기반으로 사용한다.
 - **Rust**: `cargo`로 설치하고, 가능한 경우 `rustup`으로 최신화한다.
-- **목록 비교**: 두 목록을 식별자로 비교할 때는 [diff.awk](/Users/widehyo/.cli/awk/diff.awk)를 변형하여 사용한다.
-- **개인 CLI 도구 목록**: [개인 CLI 도구·유틸리티 목록](/Users/widehyo/.gemini/config/personal-tools.md) — `duckdb`, `rg`, `fd`, `xlsx2csv`, `csvkit` 및 `~/.cli`, `~/.cargo/bin` 제작 도구 안내.
+- **목록 비교**: 두 목록을 식별자로 비교할 때는 [diff.awk](__HOME__/.cli/awk/diff.awk)를 변형하여 사용한다.
+- **개인 CLI 도구 목록**: [개인 CLI 도구·유틸리티 목록](__HOME__/.gemini/config/personal-tools.md) — `duckdb`, `rg`, `fd`, `xlsx2csv`, `csvkit` 및 `~/.cli`, `~/.cargo/bin` 제작 도구 안내.
 
 ## 2. 로컬 에이전트 도구 · 실험 저장소
 
-- **소스맵**: [로컬 에이전트 도구·실험 저장소 소스맵](/Users/widehyo/.gemini/config/local-tools-source-map.md) — `xr`(`/Users/widehyo/gitclone/xr`), `lab`(`/Users/widehyo/lab`), `agent-guards`(`/Users/widehyo/gitclone/agent-guards`)의 구조와 진입점.
+- **소스맵**: [로컬 에이전트 도구·실험 저장소 소스맵](__HOME__/.gemini/config/local-tools-source-map.md) — `xr`(`__HOME__/gitclone/xr`), `lab`(`__HOME__/lab`), `agent-guards`(`__HOME__/gitclone/agent-guards`)의 구조와 진입점.
 
 ## 3. 세션 조사 및 `session-tools/` 작성
 
-- **조사·작성 가이드**: [세션 도구 조사 및 작성 가이드](/Users/widehyo/session-tools-guide.md) — 후보 검증, SQLite 조회 쿼리, `session-tools/` 스크립트 작성 규칙.
+- **조사·작성 가이드**: [세션 도구 조사 및 작성 가이드](__HOME__/session-tools-guide.md) — 후보 검증, SQLite 조회 쿼리, `session-tools/` 스크립트 작성 규칙.
 - **조사 도구와 메타DB**:
   - Codex: `select-codex-session index` → `~/codex-session-info.sqlite3`
   - Claude Code: `select-claude-session index` → `~/claude-session-info.sqlite3`
@@ -36,6 +36,6 @@
 
 ## 5. 전역 `just` 레시피
 
-- **설정 위치**: [~/.config/just/justfile](/Users/widehyo/.config/just/justfile) 및 용도별 묶음 `~/.config/just/<묶음>/mod.just` (루트에서 `mod <묶음>`으로 선언, 묶음 전용 스크립트도 같은 폴더에 배치).
+- **설정 위치**: [~/.config/just/justfile](__HOME__/.config/just/justfile) 및 용도별 묶음 `~/.config/just/<묶음>/mod.just` (루트에서 `mod <묶음>`으로 선언, 묶음 전용 스크립트도 같은 폴더에 배치).
 - **실행**: `just -g`(fzf 선택) 또는 `just -g <묶음> <recipe>`.
 - **작성 규칙**: 묶음 recipe는 묶음 폴더에서 실행되므로 현재 디렉터리를 대상으로 하면 `[no-cd]`를 붙이고, `just -g` 선택 목록에 보이도록 인자에는 기본값을 둔다. 추가·수정 전 `just -g --list --list-submodules`로 기존 recipe를 확인한다.
