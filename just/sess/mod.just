@@ -1,5 +1,5 @@
-# 세션 메타DB(~/claude-session-info.sqlite3, ~/codex-session-info.sqlite3) 읽기 전용 조회. 조회 전에 색인을 갱신한다(SESS_NO_INDEX=1이면 건너뜀).
-# agent: claude | codex. 세션 인자: session_key 숫자 | 세션 ID 앞부분 | latest | current(지금 Claude 세션).
+# 세션 메타DB(~/claude-session-info.sqlite3, ~/codex-session-info.sqlite3, ~/agy-session-info.sqlite3) 읽기 전용 조회. 조회 전에 색인을 갱신한다(SESS_NO_INDEX=1이면 건너뜀).
+# agent: claude | codex | agy. 세션 인자: session_key 숫자 | 세션 ID 앞부분 | latest | current(지금 Claude 세션).
 # 두 DB는 컬럼이 다르다(codex에는 title·하위 세션 컬럼·called_at이 없다). 컬럼은 `just -g sess schema`로 본다.
 
 sess_py := "python3 -I " + quote(source_directory() / "sess.py")

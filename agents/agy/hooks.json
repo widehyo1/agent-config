@@ -11,6 +11,13 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 -I ./hooks/agy-stop-verify-claim.py",
+        "timeout": 10
+      }
     ]
   },
   "record-feedback": {
@@ -19,6 +26,53 @@
         "type": "command",
         "command": "python3 -I ./hooks/agy-session-start.py",
         "timeout": 10
+      }
+    ]
+  },
+  "xr": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.cargo/bin/xr hook pre --agent agy",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.cargo/bin/xr hook post --agent agy",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "~/.cargo/bin/xr hook session-start --agent agy",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "~/.cargo/bin/xr hook prompt --agent agy",
+        "timeout": 5
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "~/.cargo/bin/xr hook stop --agent agy",
+        "timeout": 5
       }
     ]
   }

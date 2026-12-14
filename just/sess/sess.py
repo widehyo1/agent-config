@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""세션 메타DB(~/claude-session-info.sqlite3, ~/codex-session-info.sqlite3) 읽기 전용 조회.
+"""세션 메타DB(~/claude-session-info.sqlite3, ~/codex-session-info.sqlite3, ~/agy-session-info.sqlite3) 읽기 전용 조회.
 
-  sess.py <claude|codex> find  <낱말들> <n> <cwd> <since>
-  sess.py <claude|codex> msgs  <세션> <글자 수> <role> <from> <grep>
-  sess.py <claude|codex> execs <명령 일부> <세션> <since> <n> <출력 글자 수>
-  sess.py <claude|codex> call  <call_id 앞부분 | exec_key>
-  sess.py <claude|codex> sql   <SQL>
-  sess.py <claude|codex> schema
+  sess.py <claude|codex|agy> find  <낱말들> <n> <cwd> <since>
+  sess.py <claude|codex|agy> msgs  <세션> <글자 수> <role> <from> <grep>
+  sess.py <claude|codex|agy> execs <명령 일부> <세션> <since> <n> <출력 글자 수>
+  sess.py <claude|codex|agy> call  <call_id 앞부분 | exec_key>
+  sess.py <claude|codex|agy> sql   <SQL>
+  sess.py <claude|codex|agy> schema
 
 조회 전에 `select-<agent>-session index`로 색인을 갱신한다(SESS_NO_INDEX=1이면 건너뜀).
 세션 인자: session_key 숫자 | 세션 ID 앞부분 | latest | current(CLAUDE_CODE_SESSION_ID).
@@ -20,6 +20,7 @@ import sys
 DBS = {
     "claude": ("~/claude-session-info.sqlite3", "select-claude-session"),
     "codex": ("~/codex-session-info.sqlite3", "select-codex-session"),
+    "agy": ("~/agy-session-info.sqlite3", "select-agy-session"),
 }
 
 
@@ -30,7 +31,7 @@ def die(msg, code=1):
 
 def connect(agent):
     if agent not in DBS:
-        die(f"agent는 claude 또는 codex: {agent}", 2)
+        die(f"agent는 claude, codex 또는 agy: {agent}", 2)
     path, indexer = DBS[agent]
     path = os.path.expanduser(path)
     if os.environ.get("SESS_NO_INDEX") != "1":

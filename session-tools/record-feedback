@@ -37,7 +37,8 @@ from pathlib import Path
 
 DB = Path(os.environ.get("AGENT_FEEDBACK_DB", Path.home() / "agent-feedback.sqlite3"))
 SESSION_DB = {"claude": Path.home() / "claude-session-info.sqlite3",
-              "codex": Path.home() / "codex-session-info.sqlite3"}
+              "codex": Path.home() / "codex-session-info.sqlite3",
+              "agy": Path.home() / "agy-session-info.sqlite3"}
 KINDS = ("user_correction", "self_observed")
 STATUSES = ("open", "fixed", "wontfix")
 P_STATUSES = ("open", "fixed_unverified", "verified", "wontfix")
@@ -50,7 +51,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS feedback (
     feedback_id INTEGER PRIMARY KEY,
     recorded_at TEXT NOT NULL,
-    agent TEXT NOT NULL CHECK (agent IN ('claude', 'codex')),
+    agent TEXT NOT NULL CHECK (agent IN ('claude', 'codex', 'agy')),
     session_id TEXT NOT NULL,
     call_ids TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(call_ids) AND json_type(call_ids) = 'array'),
     cwd TEXT,
@@ -104,6 +105,40 @@ def connect():
     if "pattern_id" not in {r["name"] for r in conn.execute("PRAGMA table_info(feedback)")}:
         conn.execute("ALTER TABLE feedback ADD COLUMN pattern_id INTEGER REFERENCES patterns(pattern_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS feedback_pattern_idx ON feedback (pattern_id)")
+    ddl = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='feedback'").fetchone()["sql"] or ""
+    if "'agy'" not in ddl:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        with conn:
+            conn.execute("""CREATE TABLE feedback_new (
+                feedback_id INTEGER PRIMARY KEY,
+                recorded_at TEXT NOT NULL,
+                agent TEXT NOT NULL CHECK (agent IN ('claude', 'codex', 'agy')),
+                session_id TEXT NOT NULL,
+                call_ids TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(call_ids) AND json_type(call_ids) = 'array'),
+                cwd TEXT,
+                branch TEXT,
+                kind TEXT NOT NULL CHECK (kind IN ('user_correction', 'self_observed')),
+                category TEXT NOT NULL,
+                rule_ref TEXT,
+                user_quote TEXT,
+                what_happened TEXT NOT NULL,
+                expected TEXT,
+                remedy TEXT,
+                fix_status TEXT NOT NULL DEFAULT 'open' CHECK (fix_status IN ('open', 'fixed', 'wontfix')),
+                fix_ref TEXT,
+                fixed_at TEXT,
+                pattern_id INTEGER REFERENCES patterns(pattern_id)
+            ) STRICT""")
+            conn.execute("""INSERT INTO feedback_new
+                SELECT feedback_id, recorded_at, agent, session_id, call_ids, cwd, branch,
+                       kind, category, rule_ref, user_quote, what_happened, expected, remedy,
+                       fix_status, fix_ref, fixed_at, pattern_id FROM feedback""")
+            conn.execute("DROP TABLE feedback")
+            conn.execute("ALTER TABLE feedback_new RENAME TO feedback")
+            conn.execute("CREATE INDEX IF NOT EXISTS feedback_session_idx ON feedback (session_id)")
+            conn.execute("CREATE INDEX IF NOT EXISTS feedback_status_idx ON feedback (fix_status, category)")
+            conn.execute("CREATE INDEX IF NOT EXISTS feedback_pattern_idx ON feedback (pattern_id)")
+        conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
 
