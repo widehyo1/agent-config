@@ -10,11 +10,13 @@
 |---|---|---|---|
 | **xr** | `__HOME__/gitclone/xr` | 에이전트 Bash 호출·감독 실행 메타정보·로그 기록 및 `xj` 조회 CLI | `xr`, `xj` (`just install`, `just hooks`) |
 | **lab** | `__HOME__/lab` | 터미널·GUI 키 입력·실행 기록·지연 탐지 등 독립 실험 모음 | 실험별 폴더 내 가이드/스크립트 |
-| **agent-guards** | `__HOME__/gitclone/agent-guards` | 지적 장부(`record-feedback`)의 재발 패턴을 코드로 차단하는 hook 모음 | `just check`, `just status`, `just install` |
+| **agent-guards** | `__HOME__/gitclone/agent-guards` | 지적 장부(`record-feedback`)의 재발 패턴을 코드로 차단하는 hook 모음 | Claude: `just install`, `just check`; Codex: `just codex-install`, `just codex-check` |
 
 ## 2. `xr` (`__HOME__/gitclone/xr`)
 
 에이전트 명령 메타정보를 날짜별 JSONL spool에 남기고 `xj`와 DuckDB 뷰로 조회한다.
+
+Codex 설치는 `just install` 후 `just hooks codex`다. hook 등록 후 Codex `/hooks`에서 신뢰 승인한다. Codex hook에서 종료 코드를 알 수 없는 명령은 `exited`로 기록하며, 정확한 종료 코드가 필요하면 `xr run`을 쓴다.
 
 | 경로 | 맡는 일 |
 |---|---|
@@ -49,8 +51,9 @@
 | 경로 | 맡는 일 |
 |---|---|
 | `README.md` | 가드 목록, `# guard-ok:<규칙> <이유>` 우회 규칙(`merge` 제외), 규칙 추가 절차 |
-| `justfile` | 검증·설치 레시피 (`just check`, `just status`, `just doctor`, `just install`) |
-| `hooks/deny-bash.py` | PreToolUse(Bash) 가드: `inplace`(#15), `interactive`(#17), `merge`(#31) 차단(종료 코드 2) |
+| `justfile` | Claude 검증·설치와 Codex의 `codex-install`, `codex-test`, `codex-check` 레시피 |
+| `hooks/deny-bash.py` | PreToolUse(Bash) 가드: 제자리 편집, 대화형 실행, 가려진 실패, PR·MR 병합, DB 타임아웃 및 세션 원문 스캔 방지 |
+| `scripts/codex_install.py`, `scripts/codex_check.py` | Codex hook 보존·등록 및 설치본 등록 확인. 설치 후 `/hooks` 신뢰 승인 필요 |
 | `hooks/stop-verify-claim.py` | Stop 훅: Bash 호출 없이 확인·반영 주장 시 경고(#1, #9) |
 | `tests/test_deny_bash.py` | `DENY`/`ALLOW` 케이스 기반 `deny-bash.py` 단위 테스트 |
 | `tests/test_stop_verify_claim.py` | `stop-verify-claim.py` 단위 테스트 |
