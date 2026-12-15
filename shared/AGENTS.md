@@ -21,13 +21,14 @@
   - Codex: `select-codex-session index` → `~/codex-session-info.sqlite3`
   - Claude Code: `select-claude-session index` → `~/claude-session-info.sqlite3`
   - Antigravity CLI(`agy`): `select-agy-session index` → `~/agy-session-info.sqlite3`
-- **규칙**: 세션을 조회하기 전에 반드시 해당 `index` 하위 명령으로 메타DB를 갱신한다. 인자 없이 실행하면 TUI가 열리므로 에이전트는 `index` 하위 명령만 사용한다. 반복 사용과 재사용 가치가 확인된 명령은 해당 작업 디렉터리의 `session-tools/`에 스크립트로 기록한다.
+- **규칙**: 세션을 조회하기 전에 반드시 해당 `index` 하위 명령으로 메타DB를 갱신한다. 인자 없이 실행하면 TUI가 열리므로 에이전트는 `index` 하위 명령만 사용한다.
+- **세션 조회 우선순위**: 세션 대화·명령·출력 검색은 원문 JSONL(`transcript.jsonl`, `~/.claude/projects/*.jsonl`, `~/.codex/sessions/*.jsonl`)을 `rg`/`grep`/`read_file`로 직접 스캔하지 않고 `just -g sess <find|msgs|execs|call|sql|schema> ... <claude|codex|agy>`를 우선 사용한다(색인 갱신 직후 읽기 전용 조회는 `SESS_NO_INDEX=1`). 원문 JSONL 직접 확인이나 `replay`는 비-셸 도구 호출(`read_file`·`edit_file` 등)처럼 메타DB에 없는 세부가 필요할 때만 보완적으로 쓴다. 반복 사용과 재사용 가치가 확인된 명령은 해당 작업 디렉터리의 `session-tools/`에 스크립트로 기록한다.
 
 ## 4. 지적 장부 및 재발 방지 (`~/agent-feedback.sqlite3`)
 
 - **도구**: `~/session-tools/record-feedback` (세션 시작 시 `record-feedback hook session-start`로 재발 패턴 요약이 주입된다).
 - **기록 (`add`)**: 사용자에게 지적을 받거나 스스로 실수를 발견(`--kind self_observed`)하면 그 턴 안에 한 건당 한 행으로 기록한다.
-  - 필수 항목: `--agent` claude|codex, `--session` 현재 세션 ID, `--kind` (`user_correction` 등), `--category` (`verification`, `reporting`, `instruction_following`, `tool_misuse`, `environment` 등), `--quote` 사용자 원문, `--rule` 어긴 규칙 위치(파일·절), `--happened`, `--expected`, `--remedy`, `--key` 패턴 키(기존 목록: `record-feedback patterns --all`, 신규 시 `--title`), `--calls` 관련 도구 호출 ID(xr `execs.tool_use_id` / 세션 메타DB `exec_events.call_id`, 없으면 `--no-calls '<이유>'`).
+  - 필수 항목: `--agent` claude|codex|agy, `--session` 현재 세션 ID, `--kind` (`user_correction` 등), `--category` (`verification`, `reporting`, `instruction_following`, `tool_misuse`, `environment` 등), `--quote` 사용자 원문, `--rule` 어긴 규칙 위치(파일·절), `--happened`, `--expected`, `--remedy`, `--key` 패턴 키(기존 목록: `record-feedback patterns --all`, 신규 시 `--title`), `--calls` 관련 도구 호출 ID(xr `execs.tool_use_id` / 세션 메타DB `exec_events.call_id`, 없으면 `--no-calls '<이유>'`).
 - **종결 (`fix` · `resolve`)**: 발생 1건과 패턴 묶음은 따로 닫는다.
   - 사건 수습: `record-feedback fix <발생 id> --ref <고친 곳>`
   - 재발 방지: `record-feedback resolve <패턴 id> --layer script|hook --ref <방지책 위치>` (코드·검사·래퍼·hook으로 막을 수 있으면 코드로 막고, 글 `memory`·`rule`로 닫으려면 `--why-not-code '<이유>'` 필요).

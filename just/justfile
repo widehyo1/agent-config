@@ -6,7 +6,7 @@
 mod artifact
 # macOS 로컬 앱 번들 (node 웹앱 → /Applications/<이름>.app)
 mod mac
-# 세션 메타DB 조회 (Claude·Codex 세션 기록: 세션 찾기, 대화, 도구 호출)
+# 세션 메타DB 조회 (Claude·Codex·agy 세션 기록: 세션 찾기, 대화, 도구 호출)
 mod sess
 
 alias artifact-share := artifact::share

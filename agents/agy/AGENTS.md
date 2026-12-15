@@ -9,7 +9,8 @@
 
 - `~/.gemini/config/hooks.json`에서 `PreToolUse(run_command)`는 `agy-pretool-run-command.py` 어댑터를 통해 `require-run-long-gate.py`와 `deny-bash.py`를 실행하고, `SessionStart`는 `agy-session-start.py`를 통해 `record-feedback hook session-start` 요약을 주입한다.
 
-## `agy` 세션 조사 (`select-agy-session`)
+## `agy` 세션 조사 (`select-agy-session` · `just -g sess`)
 
-- 메타DB 갱신: `select-agy-session index` (→ `~/agy-session-info.sqlite3`, 작업용 alias도 `select-agy-session`).
+- 메타DB 갱신: `select-agy-session index` (→ `~/agy-session-info.sqlite3`, 작업용 alias도 `select-agy-session`, 샌드박스 밖 실행).
+- 조회: 색인 후 세션 대화·명령·출력 검색은 `transcript.jsonl` 직접 `rg`/반복 읽기보다 `SESS_NO_INDEX=1 just -g sess <find|msgs|execs|call|sql> ... agy`를 우선 사용한다(`agent` 기본값이 `claude`이므로 `agy`를 명시하고, `current` 대신 `latest`·세션 ID 앞부분·`session_key`를 넘긴다).
 - 재생: `select-agy-session replay --include-exec <경로>`. 서브세션 표시 여부는 selector 옵션(`--include-subsessions`)으로 제어한다.
