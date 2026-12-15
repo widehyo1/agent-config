@@ -8,11 +8,14 @@
 - **Node**: `nvm` 기반으로 사용한다.
 - **Rust**: `cargo`로 설치하고, 가능한 경우 `rustup`으로 최신화한다.
 - **목록 비교**: 두 목록을 식별자로 비교할 때는 [diff.awk](__HOME__/.cli/awk/diff.awk)를 변형하여 사용한다.
-- **개인 CLI 도구 목록**: [개인 CLI 도구·유틸리티 목록](__HOME__/.gemini/config/personal-tools.md) — `duckdb`, `rg`, `fd`, `xlsx2csv`, `csvkit` 및 `~/.cli`, `~/.cargo/bin` 제작 도구 안내.
+- **개인 CLI 도구 목록**: [개인 CLI 도구·유틸리티 목록](__AGENT_CONFIG_HOME__/shared/personal-tools.md) — `duckdb`, `rg`, `fd`, `xlsx2csv`, `csvkit` 및 `~/.cli`, `~/.cargo/bin` 제작 도구 안내.
 
 ## 2. 로컬 에이전트 도구 · 실험 저장소
 
-- **소스맵**: [로컬 에이전트 도구·실험 저장소 소스맵](__HOME__/.gemini/config/local-tools-source-map.md) — `xr`(`__HOME__/gitclone/xr`), `lab`(`__HOME__/lab`), `agent-guards`(`__HOME__/gitclone/agent-guards`)의 구조와 진입점.
+- **소스맵**: [로컬 에이전트 도구·실험 저장소 소스맵](__AGENT_CONFIG_HOME__/shared/local-tools-source-map.md) — `xr`(`__HOME__/gitclone/xr`), `lab`(`__HOME__/lab`), `agent-guards`(`__HOME__/gitclone/agent-guards`)의 구조와 진입점.
+
+- **설정 저장소**: `__HOME__/gitclone/agent-config` — 전역 지침, 설치 스크립트, `just` 레시피 및 `session-tools` 원본.
+- **사용자 도구**: `__HOME__/.cli` (실행 파일 `__HOME__/.cli/bin`), Rust 도구 `__HOME__/.cargo/bin`; 상세 목록은 위 개인 CLI 도구 목록 참조.
 
 ## 3. 세션 조사 및 `session-tools/` 작성
 
@@ -21,8 +24,9 @@
   - Codex: `select-codex-session index` → `~/codex-session-info.sqlite3`
   - Claude Code: `select-claude-session index` → `~/claude-session-info.sqlite3`
   - Antigravity CLI(`agy`): `select-agy-session index` → `~/agy-session-info.sqlite3`
-- **규칙**: 세션을 조회하기 전에 반드시 해당 `index` 하위 명령으로 메타DB를 갱신한다. 인자 없이 실행하면 TUI가 열리므로 에이전트는 `index` 하위 명령만 사용한다.
-- **세션 조회 우선순위**: 세션 대화·명령·출력 검색은 원문 JSONL(`transcript.jsonl`, `~/.claude/projects/*.jsonl`, `~/.codex/sessions/*.jsonl`)을 `rg`/`grep`/`read_file`로 직접 스캔하지 않고 `just -g sess <find|msgs|execs|call|sql|schema> ... <claude|codex|agy>`를 우선 사용한다(색인 갱신 직후 읽기 전용 조회는 `SESS_NO_INDEX=1`). 원문 JSONL 직접 확인이나 `replay`는 비-셸 도구 호출(`read_file`·`edit_file` 등)처럼 메타DB에 없는 세부가 필요할 때만 보완적으로 쓴다. 반복 사용과 재사용 가치가 확인된 명령은 해당 작업 디렉터리의 `session-tools/`에 스크립트로 기록한다.
+- **규칙**: 세션을 조회하기 전에 반드시 해당 `index` 하위 명령으로 메타DB를 갱신한다. 인자 없는 선택기와 `replay`는 대화형 TUI이므로 에이전트가 실행하지 않는다.
+- **세션 조회 우선순위**: 세션 대화·명령·출력 검색은 원문 JSONL(`transcript.jsonl`, `~/.claude/projects/*.jsonl`, `~/.codex/sessions/*.jsonl`)을 직접 스캔하기 전에 `just -g sess <find|msgs|execs|call|sql|schema> ... <claude|codex|agy>`를 사용한다(색인 갱신 직후 읽기 전용 조회는 `SESS_NO_INDEX=1`). 비-셸 도구 호출처럼 메타DB에 없는 세부만 원문에서 필요한 범위로 확인하며 가드가 차단하면 사유를 명시한 `# guard-ok:sessraw <이유>`를 사용한다. `replay`는 사람이 사용하는 TUI다. 반복 사용과 재사용 가치가 확인된 명령은 해당 작업 디렉터리의 `session-tools/`에 기록한다.
+- **agy 조회**: `agent` 기본값은 `claude`이므로 `agy`를 명시한다. 세션 인자는 `current` 대신 `latest`, 세션 ID 앞부분 또는 `session_key`를 사용한다. 예: `SESS_NO_INDEX=1 just -g sess find "" agy 20 .`, `SESS_NO_INDEX=1 just -g sess msgs latest agy`.
 
 ## 4. 지적 장부 및 재발 방지 (`~/agent-feedback.sqlite3`)
 

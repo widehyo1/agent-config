@@ -13,8 +13,8 @@ mkdir -p "$GEMINI_CONFIG" "$AGY_CLI_HOME" "$AGY_CONFIG" "$STATE_DIR/shared"
 
 render_file() {
   local src="$1" dst="$2"
-  python3 -c 'import os, pathlib, sys; p = pathlib.Path(sys.argv[1]); d = pathlib.Path(sys.argv[2]); d.write_text(p.read_text(encoding="utf-8").replace("__HOME__", os.environ["HOME"]), encoding="utf-8")' \
-    "$src" "$dst"
+  python3 -c 'import os, pathlib, sys; p = pathlib.Path(sys.argv[1]); d = pathlib.Path(sys.argv[2]); d.write_text(p.read_text(encoding="utf-8").replace("__HOME__", os.environ["HOME"]).replace("__AGENT_CONFIG_HOME__", sys.argv[3]), encoding="utf-8")' \
+    "$src" "$dst" "$STATE_DIR"
 }
 
 for doc in AGENTS.md personal-tools.md local-tools-source-map.md session-tools-guide.md; do

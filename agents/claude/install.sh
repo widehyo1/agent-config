@@ -10,11 +10,13 @@ mkdir -p "$CLAUDE_HOME" "$STATE_DIR/shared"
 
 render_shared() {
   local name="$1"
-  python3 -c 'import os, pathlib, sys; p = pathlib.Path(sys.argv[1]); d = pathlib.Path(sys.argv[2]); d.write_text(p.read_text(encoding="utf-8").replace("__HOME__", os.environ["HOME"]), encoding="utf-8")' \
-    "$REPO_ROOT/shared/$name" "$STATE_DIR/shared/$name"
+  python3 -c 'import os, pathlib, sys; p = pathlib.Path(sys.argv[1]); d = pathlib.Path(sys.argv[2]); d.write_text(p.read_text(encoding="utf-8").replace("__HOME__", os.environ["HOME"]).replace("__AGENT_CONFIG_HOME__", sys.argv[3]), encoding="utf-8")' \
+    "$REPO_ROOT/shared/$name" "$STATE_DIR/shared/$name" "$STATE_DIR"
 }
 
 render_shared "AGENTS.md"
+render_shared "personal-tools.md"
+render_shared "local-tools-source-map.md"
 render_shared "session-tools-guide.md"
 
 ln -sfn "$SCRIPT_DIR/AGENTS.md" "$CLAUDE_HOME/CLAUDE.md"

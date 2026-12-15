@@ -44,11 +44,11 @@ ORDER BY s.timestamp DESC, e.event_index
 LIMIT 100;
 ```
 
-필요한 사례의 `s.path`를 `select-codex-session replay --include-exec 경로`로 열어 앞뒤 요청, 결과, 실패와 수정 과정을 확인한다. `scs`에서도 세션을 선택하고 `e`로 exec 표시를 전환할 수 있다. 출력에 접근 정보나 개인 데이터가 있을 수 있으므로 조사 결과와 스크립트에 비밀값이나 불필요한 원문을 복사하지 않는다.
+필요한 사례의 앞뒤 요청과 결과는 `just -g sess msgs`·`execs`·`call`로 확인한다. 메타DB에 없는 세부만 `s.path` 원문에서 필요한 범위로 확인한다. `select-codex-session replay`와 `scs`는 사람을 위한 TUI다. 출력에 접근 정보나 개인 데이터가 있을 수 있으므로 조사 결과와 스크립트에 비밀값이나 불필요한 원문을 복사하지 않는다.
 
 ## Claude Code 세션 조사
 
-Claude Code 세션은 `scss`로 조사한다. `scss`는 대화형 셸의 `select-claude-session` 별칭이고 기본 인덱스는 `~/claude-session-info.sqlite3`이다. 갱신, 별칭이 없는 환경에서의 직접 호출, `index`와 `replay --include-exec` 사용법, `e` 전환은 `scs`와 같다. `sessions`와 `exec_events`의 공통 컬럼도 같으므로 위 SQL은 DB 경로만 바꿔 그대로 쓴다.
+Claude Code 세션은 `select-claude-session index`로 갱신하고 `just -g sess`로 조사한다. `scss`는 사람이 쓰는 대화형 별칭이고 기본 인덱스는 `~/claude-session-info.sqlite3`이다. `sessions`와 `exec_events`의 공통 컬럼은 위 SQL에서 DB 경로만 바꿔 쓸 수 있다.
 
 ```sh
 sqlite3 -readonly ~/claude-session-info.sqlite3
@@ -56,12 +56,12 @@ sqlite3 -readonly ~/claude-session-info.sqlite3
 
 Codex 인덱스와 다른 점은 다음과 같다.
 
-- `exec_events`에는 `Bash` 도구 호출만 들어가고 `command`는 셸 명령 원문이다. `Read`, `Edit` 등 다른 도구 호출은 인덱스에 없으므로 `replay`로 확인한다.
+- `exec_events`에는 `Bash` 도구 호출만 들어가고 `command`는 셸 명령 원문이다. `Read`, `Edit` 등 인덱스에 없는 도구 호출은 원문의 필요한 범위를 확인한다.
 - 서브에이전트 세션도 `sessions`에 들어간다. 메인 세션만 셀 때는 `s.is_subsession = 0` 조건을 추가하고, 서브에이전트의 부모는 `parent_session_id`, 종류는 `agent_type`으로 확인한다.
 
 ## Antigravity CLI (agy) 세션 조사
 
-Antigravity CLI(`agy`) 세션은 `select-agy-session`으로 조사한다. 작업용 별칭도 `select-agy-session`이며 기본 인덱스는 `~/agy-session-info.sqlite3`이다. `index`, `replay --include-exec` 사용법과 재생 화면에서의 `e` 전환은 `scs`·`scss`와 같다. `sessions`와 `exec_events`의 공통 컬럼도 같으므로 위 SQL은 DB 경로만 바꿔 그대로 쓴다.
+Antigravity CLI(`agy`) 세션은 `select-agy-session index`로 갱신한 뒤 `SESS_NO_INDEX=1 just -g sess find "" agy` 등 `sess` 레시피로 조사한다. 기본 인덱스는 `~/agy-session-info.sqlite3`이다. `agent`에 `agy`를 명시하고 세션은 `latest`·세션 ID 앞부분·`session_key`로 지정한다. 메타DB에 없는 세부는 원문의 필요한 범위를 확인한다. `replay`는 사람이 사용하는 TUI다. `sessions`와 `exec_events`의 공통 컬럼은 위 SQL에서 DB 경로만 바꿔 사용할 수 있다.
 
 ```sh
 sqlite3 -readonly ~/agy-session-info.sqlite3
